@@ -697,15 +697,18 @@ def ajusta_corredor(x, y, verde, k_fixo):
 def _arco_do_meio(ajuste):
 	# ((s, p, k) do centro, largura medida ou None). O lado de cada cor sai do ajuste (s_verde > s_vermelho: verde a esquerda) e fica
 	# guardado. Com uma cor so: centro a meia largura (a ultima medida) dela, para o lado onde essa cor esteve da ultima vez
+	# Fileiras CONCENTRICAS (mesmos p, k; s diferente): raio rho = (1/2k)*q, q = sqrt(1 + p^2 - 4*k*s). O centro tem o raio MEDIO, nao o s medio: a media dos s
+	# erra k*ds^2/(q_v+q_r)^2 (7 cm a R 2,5 m, corredor de 1,2 m; analise/leitura_local.py). Formas estaveis em k -> 0 (viram a media / a meia largura).
 	s_verde, s_vermelho, p, k = ajuste
+	q = lambda s: np.sqrt(max(1.0 + p * p - 4.0 * k * s, 1e-6))
 	if s_verde is not None and s_vermelho is not None:
 		_estado['verde_esquerda'] = bool(s_verde > s_vermelho)
-		return ((s_verde + s_vermelho) / 2.0, p, k), abs(s_verde - s_vermelho) / np.sqrt(1.0 + p * p)
-	meia = _estado.get('largura', LARGURA_CORREDOR) / 2.0 * np.sqrt(1.0 + p * p)
-	verde_esquerda = _estado.get('verde_esquerda', True)
-	if s_verde is not None:
-		return (s_verde - meia if verde_esquerda else s_verde + meia, p, k), None
-	return (s_vermelho + meia if verde_esquerda else s_vermelho - meia, p, k), None
+		qv, qr = q(s_verde), q(s_vermelho)
+		return ((s_verde + s_vermelho) / 2.0 + k * (s_verde - s_vermelho) ** 2 / (qv + qr) ** 2, p, k), 2.0 * abs(s_verde - s_vermelho) / (qv + qr)
+	largura = _estado.get('largura', LARGURA_CORREDOR)
+	s_um = s_verde if s_verde is not None else s_vermelho
+	sinal = 1.0 if (s_verde is not None) == _estado.get('verde_esquerda', True) else -1.0   # +1: o centro tem s MENOR que o da fileira vista
+	return (s_um - sinal * largura * q(s_um) / 2.0 - k * largura ** 2 / 4.0, p, k), None
 
 def _atualiza_largura(largura):
 	if largura is not None and 0.4 < largura < 2.5:
