@@ -39,6 +39,8 @@ def carrega():
 	m.K_STANLEY, m.V_REF = 2.0, 1.0   # os limites abaixo valem para K 2 e 1 m/s, qualquer que seja a sintonia do main.py
 	m.K_SOFT, m.BUSCA_ARCO, m.BUSCA_RE = 0.3, False, False
 	m.GUIA = 'fita'
+	m.MAPA_CONES, m.SUPERVISOR, m.FILTRO_EKF = False, 'nitido', False
+	m.CLASSIFICADOR_COR = False   # as imagens sinteticas testam a geometria; o classificador (treinado em fotos reais) e conferido na foto real
 	return m
 
 
@@ -101,6 +103,7 @@ def teste_camera_sintetica():
 def teste_filtro_relativo():
 	# fita lavada pelo reflexo, com os valores medidos nas capturas de 03/11, sobre o chao medido: so o filtro relativo enxerga
 	m = carrega()
+	m.FILTRO_RELATIVO = False   # o padrao do main.py passou a ser o relativo (17/11); aqui o teste compara os dois
 	dist, s = fita_reta(0.04, 0.1)
 	img = np.clip(np.random.default_rng(1).normal(0, 3, (H, W, 3)) + (165, 164, 159), 0, 255).astype(np.uint8)
 	img[CHAO & (np.abs(dist) < 0.0125)] = (202, 221, 223)
@@ -122,7 +125,11 @@ def teste_foto_real():
 	assert medida is not None, 'nao achou a fita na foto real'
 	e, psi, _ = medida
 	assert -20 < np.degrees(psi) < -5 and abs(e) < 0.3, f'e {e:.3f} m, psi_e {np.degrees(psi):.1f} graus (a fita aponta para a direita)'
-	print(f'2. foto real: fita achada, psi_e = {np.degrees(psi):+.1f} graus (o e depende da altura real da camera)')
+	m.CLASSIFICADOR_COR = True   # o classificador de cor tem que achar a mesma fita
+	m._estado.clear(); m._estado['linha'] = (0.0, 0.0, 0.0, 0.0)
+	medida_clf = m.mede_fita(rgb[..., ::-1].copy(), None)
+	assert medida_clf is not None and abs(medida_clf[1] - psi) < np.deg2rad(3), f'classificador: {medida_clf} contra as regras ({e:.3f}, {psi:.3f})'
+	print(f'2. foto real: fita achada, psi_e = {np.degrees(psi):+.1f} graus (o e depende da altura real da camera); o classificador acha {np.degrees(medida_clf[1]):+.1f} graus')
 
 
 def malha(pista, picote=None, T=10.0, DT=0.02, TAU_SERVO=0.10, v=1.0, x=0.0, y=-0.12, th=np.deg2rad(10)):
@@ -229,7 +236,7 @@ def roda_main(**troca):
 	cv2_falso = types.SimpleNamespace(FONT_HERSHEY_SIMPLEX=0, putText=lambda *a: None, IMWRITE_PNG_COMPRESSION=16, imwrite=imwrite_falso)
 	sys.modules['fva_car'], sys.modules['fva_car.filter'], sys.modules['cv2'] = pacote, pacote.filter, cv2_falso
 	src = (REAL / 'main.py').read_text(encoding='utf-8')
-	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), SINAL_DIRECAO='1.0'), **troca)
+	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), SINAL_DIRECAO='1.0', CLASSIFICADOR_COR='False', MAPA_CONES='False', SUPERVISOR="'nitido'"), **troca)   # chaves isoladas das do disco
 	for nome, valor in troca.items():
 		src, n = re.subn(rf'(?m)^{nome}(\s*)=\s*[^#\n]*', rf'{nome}\g<1>= {valor}  ', src)
 		assert n == 1, f'{nome} nao encontrado no main.py'

@@ -96,6 +96,20 @@ def roda(cfg):
     rng = np.random.default_rng(cfg['semente'])
     m, mu = carrega_main(cfg), Mundo(cfg['R'], cfg['sentido'])
     car = carro_falso(m)
+    caos = cfg.get('caos')   # dict(falta, cor, extras): CAOS NA DETECCAO (leitura_caos.py faz o mesmo so no ajuste). falta/cor = prob. por cone e por quadro; extras = cones a mais, FIXOS no mundo
+    if caos:                 # (como um cone de outro corredor ou um reflexo persistente), a 0,3-1,4 m do centro do caminho
+        mu.cones = mu.cones + [(str(rng.choice(['verde', 'vermelho'])), float(mu.X[i] - lado * d * np.sin(mu.TH[i])), float(mu.Y[i] + lado * d * np.cos(mu.TH[i])))
+                               for i, lado, d in ((int(rng.integers(len(mu.X))), rng.choice([-1, 1]), rng.uniform(0.3, 1.4)) for _ in range(caos['extras']))]
+        det0 = m.detecta_cones
+
+        def detecta(img):
+            saida = []
+            for c in det0(img):
+                if rng.random() < caos['falta']:
+                    continue
+                saida.append({**c, 'cor': ('verde' if c['cor'] == 'vermelho' else 'vermelho')} if rng.random() < caos['cor'] else c)
+            return saida
+        m.detecta_cones = detecta
     if cfg.get('ruido_medida') is not None or cfg.get('perda'):
         # ruido de medida realista (ekf_sim.py): soma na medida (e, psi, c) um sorteio de amostras REAIS e/ou perde a medida em rajadas (cadeia de Markov: fracao f, comprimento medio L)
         ruido, (f, comp), orig = cfg.get('ruido_medida'), cfg.get('perda') or (0.0, 1.0), m.mede_guia
@@ -205,6 +219,9 @@ ROBUSTEZ = {
     'R 1.5, camera cega 4 s na curva': dict(R=1.5, apagao=(12.0, 16.0)),
     'R 1.5, tudo junto (0.35 s, escala 0.85, ruido 2, direcao ruim)': dict(R=1.5, lat_img=0.35, escala_gyro=0.85, ruido_gyro=np.deg2rad(2.0), atraso_dir=0.30, ganho_dir=0.70),
 }
+
+
+CAOS = {0: None, 1: dict(falta=0.10, cor=0.02, extras=2), 2: dict(falta=0.25, cor=0.05, extras=5), 3: dict(falta=0.40, cor=0.10, extras=10)}
 
 
 def _tarefa(args):

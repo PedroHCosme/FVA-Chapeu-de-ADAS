@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="pt-br"><head><meta charset="utf-8"><title>Rotulador</title>
+<style>
+body{margin:0;background:#1b1b1b;color:#ddd;font:14px system-ui,sans-serif;display:flex}
+#c{cursor:crosshair;display:block}
+#lado{width:270px;padding:8px 10px;box-sizing:border-box}
+#lupa{width:250px;height:250px;border:2px solid #777;display:block;margin-bottom:8px}
+#info{font-weight:600;margin-bottom:6px}
+#modo{font-size:16px;color:#ffd54a;margin-bottom:8px}
+#ajuda{font-size:12.5px;line-height:1.55}
+b{color:#fff}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="lado">
+  <canvas id="lupa" width="250" height="250"></canvas>
+  <div id="info"></div><div id="modo"></div>
+  <div id="ajuda">
+    <b>Modos</b> (tecla):<br>
+    <b>0</b> revisar: clique numa proposta do detector para marcar como ERRADA (clique de novo troca o tipo do erro: porta / tênis-pessoa / outro / certa)<br>
+    <b>1</b> + cone vermelho que faltou (clique no PÉ do cone)<br>
+    <b>2</b> + cone verde que faltou (pé)<br>
+    <b>3</b> fita: clique pontos na linha central, de perto para longe (2 a 5 pontos)<br>
+    <b>4</b> amostra: porta/madeira &nbsp; <b>5</b> tênis/roupa/pessoa &nbsp; <b>6</b> outro objeto colorido que não é guia<br><br>
+    <b>S</b> a fita não aparece &nbsp; <b>D</b> descartar quadro (carro erguido, mão, borrado)<br>
+    <b>M</b> mostra/esconde pixels amarelos (ciano)<br>
+    botão direito: apaga o item mais perto &nbsp; <b>Z</b>/Backspace: desfaz<br>
+    <b>Espaço</b> / → confirma o quadro e avança &nbsp; ← volta<br>
+    Propostas sem clique = certas. Cones muito longe e minúsculos (&lt;10 px) podem ser ignorados.
+  </div>
+</div>
+<script>
+const COR_FP=['', 'FP porta', 'FP tenis/pessoa', 'FP outro'];
+const AMOSTRA={4:'porta',5:'tenis_pessoa',6:'outro_colorido'};
+const COR={vermelho:'#ff4040',verde:'#33dd66'};
+let M=[],L={},i=0,modo='0',S=1,mostra=true,mouse=[320,240],hist=[];
+const img=new Image(),cv=document.getElementById('c'),g=cv.getContext('2d'),gl=document.getElementById('lupa').getContext('2d');
+
+async function init(){
+  M=await (await fetch('/manifesto.json')).json();
+  L=await (await fetch('/rotulos.json')).json();
+  i=Math.max(0,M.findIndex(m=>!(L[m.id]&&L[m.id].feito)));
+  abre();
+}
+function R(){const id=M[i].id;if(!L[id])L[id]={feito:false,descartado:false,sem_fita:false,fp:{},add:[],fita:[],amostras:[]};return L[id];}
+function salva(){fetch('/rotulo',{method:'POST',body:JSON.stringify({id:M[i].id,rotulo:R()})});}
+function abre(){
+  hist=[];
+  S=Math.min((innerWidth-290)/640,(innerHeight-8)/480);
+  cv.width=640*S;cv.height=480*S;
+  img.onload=desenha;img.src='/img/'+M[i].id;
+}
+function pt(c,u,v,r,cor){g.beginPath();g.arc(u*S,v*S,r,0,7);g.fillStyle=cor;g.fill();}
+function desenha(){
+  g.drawImage(img,0,0,cv.width,cv.height);
+  const m=M[i],r=R();
+  if(mostra){g.fillStyle='#00e5ff';for(const[u,v]of m.fita_px)g.fillRect(u*S-1,v*S-1,2,2);}
+  m.cones.forEach((c,j)=>{
+    const fp=r.fp[j]||0;
+    g.lineWidth=2;g.strokeStyle=fp?'#ff9100':COR[c.cor];g.setLineDash(fp?[5,3]:[]);
+    g.strokeRect(c.u0*S,c.v0*S,c.largura*S,c.altura*S);g.setLineDash([]);
+    pt(0,c.u,c.v_pe,3,fp?'#ff9100':COR[c.cor]);
+    if(fp){g.fillStyle='#ff9100';g.font='13px sans-serif';g.fillText(COR_FP[fp],c.u0*S,c.v0*S-4);
+      g.beginPath();g.moveTo(c.u0*S,c.v0*S);g.lineTo((c.u0+c.largura)*S,(c.v0+c.altura)*S);g.stroke();}
+  });
+  for(const a of r.add){pt(0,a.u,a.v,6,COR[a.cor]);g.strokeStyle='#fff';g.lineWidth=2;g.stroke();}
+  if(r.fita.length){g.strokeStyle='#ffee00';g.lineWidth=2;g.beginPath();r.fita.forEach(([u,v],k)=>k?g.lineTo(u*S,v*S):g.moveTo(u*S,v*S));g.stroke();
+    for(const[u,v]of r.fita)pt(0,u,v,4,'#ffee00');}
+  for(const a of r.amostras){g.fillStyle='#ff4dff';g.fillRect(a.u*S-5,a.v*S-5,10,10);g.fillStyle='#fff';g.font='12px sans-serif';g.fillText(a.classe,a.u*S+8,a.v*S);}
+  if(r.descartado||r.sem_fita){g.fillStyle='rgba(0,0,0,.6)';g.fillRect(0,0,cv.width,26);g.fillStyle='#ffd54a';g.font='16px sans-serif';
+    g.fillText((r.descartado?'QUADRO DESCARTADO  ':'')+(r.sem_fita?'SEM FITA':''),8,19);}
+  const feitos=Object.values(L).filter(x=>x.feito).length;
+  document.getElementById('info').textContent=`quadro ${i+1}/${M.length} | feitos ${feitos}${r.feito?' (este ja confirmado)':''} | ${m.id}`;
+  document.getElementById('modo').textContent='modo '+modo+': '+{0:'revisar propostas',1:'+ cone vermelho (pe)',2:'+ cone verde (pe)',3:'fita (pontos)',4:'amostra: porta',5:'amostra: tenis/pessoa',6:'amostra: outro colorido'}[modo];
+  lupa();
+}
+function lupa(){
+  const[x,y]=mouse;gl.imageSmoothingEnabled=false;gl.fillStyle='#000';gl.fillRect(0,0,250,250);
+  gl.drawImage(img,x-20,y-20,40,40,0,0,250,250);
+  gl.strokeStyle='#fff';gl.lineWidth=1;gl.beginPath();gl.moveTo(125,0);gl.lineTo(125,250);gl.moveTo(0,125);gl.lineTo(250,125);gl.stroke();
+}
+function empilha(f){hist.push(f);salva();desenha();}
+function clique(u,v){
+  const m=M[i],r=R();
+  if(modo==='0'){
+    let melhor=-1,d=1e9;
+    m.cones.forEach((c,j)=>{
+      const dentro=u>=c.u0-4&&u<=c.u0+c.largura+4&&v>=c.v0-4&&v<=c.v0+c.altura+4;
+      const dd=Math.hypot(u-c.u,v-c.v_pe);
+      if(dentro&&dd<d){d=dd;melhor=j;}
+    });
+    if(melhor<0)return;
+    const antes=r.fp[melhor]||0,depois=(antes+1)%4;
+    if(depois)r.fp[melhor]=depois;else delete r.fp[melhor];
+    empilha(()=>{if(antes)r.fp[melhor]=antes;else delete r.fp[melhor];});
+  }else if(modo==='1'||modo==='2'){
+    r.add.push({cor:modo==='1'?'vermelho':'verde',u,v});empilha(()=>r.add.pop());
+  }else if(modo==='3'){
+    r.fita.push([u,v]);empilha(()=>r.fita.pop());
+  }else{
+    r.amostras.push({u,v,classe:AMOSTRA[modo]});empilha(()=>r.amostras.pop());
+  }
+}
+function apaga(u,v){
+  const r=R();let melhor=null,d=14/S*S;
+  const cand=[];
+  r.add.forEach((a,j)=>cand.push([Math.hypot(a.u-u,a.v-v),()=>r.add.splice(j,1)]));
+  r.fita.forEach((a,j)=>cand.push([Math.hypot(a[0]-u,a[1]-v),()=>r.fita.splice(j,1)]));
+  r.amostras.forEach((a,j)=>cand.push([Math.hypot(a.u-u,a.v-v),()=>r.amostras.splice(j,1)]));
+  cand.sort((a,b)=>a[0]-b[0]);
+  if(cand.length&&cand[0][0]<14){cand[0][1]();hist=[];salva();desenha();}
+}
+cv.addEventListener('mousemove',e=>{const b=cv.getBoundingClientRect();mouse=[(e.clientX-b.left)/S,(e.clientY-b.top)/S];lupa();});
+cv.addEventListener('click',e=>{const b=cv.getBoundingClientRect();clique((e.clientX-b.left)/S,(e.clientY-b.top)/S);});
+cv.addEventListener('contextmenu',e=>{e.preventDefault();const b=cv.getBoundingClientRect();apaga((e.clientX-b.left)/S,(e.clientY-b.top)/S);});
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase(),r=R();
+  if('0123456'.includes(k)&&k.length===1){modo=k;desenha();}
+  else if(k==='d'){r.descartado=!r.descartado;salva();desenha();}
+  else if(k==='s'){r.sem_fita=!r.sem_fita;salva();desenha();}
+  else if(k==='m'){mostra=!mostra;desenha();}
+  else if(k==='z'||k==='backspace'){const f=hist.pop();if(f){f();salva();desenha();}}
+  else if(k===' '||k==='enter'||k==='arrowright'){e.preventDefault();r.feito=true;salva();if(i<M.length-1){i++;abre();}else desenha();}
+  else if(k==='arrowleft'){if(i>0){i--;abre();}}
+});
+addEventListener('resize',()=>{if(M.length)abre();});
+init();
+</script></body></html>
