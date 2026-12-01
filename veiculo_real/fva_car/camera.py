@@ -89,6 +89,15 @@ class Camera:
 		self._yolo_stop = False
 		self._yolo_error = None
 		
+		# quadro mais recente (get_latest): uma thread le a camera sem parar, para a fila do V4L2 nunca encher
+		self._grab_cond = threading.Condition()
+		self._grab_frame = None
+		self._grab_t = 0.0
+		self._grab_seq = 0
+		self._grab_seen = 0
+		self._grab_thread = None
+		self._grab_stop = False
+
 		# biblioteca de Arucos
 		self.detect_fn = None
 
@@ -151,7 +160,38 @@ class Camera:
 		if gray:
 			frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 		return frame
-			
+
+	########################################
+	# quadro mais recente + instante em que chegou (time.monotonic).
+	# get_image devolve o proximo quadro da fila do V4L2: se quem le e mais lento que a camera (30 fps), a fila enche e o quadro tem ate
+	# ~4 periodos (130 ms) de idade, variando de um quadro para outro. Aqui uma thread esvazia a fila sem parar e guarda so o ultimo,
+	# carimbado quando o read() volta (idade: so exposicao + USB). Cada quadro e entregue uma vez; espera o proximo ate `timeout` s.
+	def _grab_worker(self):
+		while not self._grab_stop:
+			ok, frame = self.cap.read()
+			t = time.monotonic()
+			if not ok or frame is None:
+				time.sleep(0.005)
+				continue
+			with self._grab_cond:
+				self._grab_frame, self._grab_t = frame, t
+				self._grab_seq += 1
+				self._grab_cond.notify_all()
+
+	def get_latest(self, gray: bool = False, timeout: float = 1.0):
+		if self._grab_thread is None:
+			self._grab_stop = False
+			self._grab_thread = threading.Thread(target=self._grab_worker, daemon=True)
+			self._grab_thread.start()
+		with self._grab_cond:
+			if not self._grab_cond.wait_for(lambda: self._grab_seq != self._grab_seen, timeout):
+				return None, None
+			self._grab_seen = self._grab_seq
+			frame, t = self._grab_frame, self._grab_t
+		if gray:
+			frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+		return frame, t
+
 	########################################
 	# YOLO: inferencia na thread de processamento
 	########################################
@@ -499,6 +539,9 @@ class Camera:
 		self.stop_recording()
 		self.stop_yolo()
 		self.stop_stream()
+		self._grab_stop = True
+		if self._grab_thread is not None:
+			self._grab_thread.join(timeout=1.0)   # antes do release: o read() da thread nao pode pegar a camera fechada
 		if hasattr(self, 'cap') and self.cap is not None:
 			self.cap.release()
 		try:

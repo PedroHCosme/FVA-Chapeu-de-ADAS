@@ -23,8 +23,12 @@ import testa_stanley as T
 
 AQUI = Path(__file__).resolve().parent
 DT, FPS = 0.03, 12.0
-BASE = dict(mapa=True, fuzzy=True, R=2.5, sentido=-1, T_FIM=45.0, y0=0.0, th0=0.0, lat_img=0.20, lat_proc=0.08, atraso_dir=0.15, tau_dir=0.10,
-            ganho_dir=0.85, bias_gyro=np.deg2rad(0.15), ruido_gyro=np.deg2rad(0.5), escala_gyro=1.0, apagao=None, semente=0, nome='')
+BASE = dict(mapa=True, fuzzy=True, R=2.5, sentido=-1, T_FIM=45.0, y0=0.0, th0=0.0, lat_img=0.20, jit_img=0.0, lat_proc=0.08, atraso_dir=0.15, tau_dir=0.10,
+            ganho_dir=0.85, bias_gyro=np.deg2rad(0.15), ruido_gyro=np.deg2rad(0.5), escala_gyro=1.0, apagao=None, semente=0, nome='',
+            x0=0.0, escala_v=1.0, e_fora=0.9)
+# ganchos opcionais (sim_caminho.py): cfg['mundo'] (objeto pronto, no lugar do Mundo; se tiver .renderiza, desenha ele), cfg['quadro'](t_c, rng) -> (t do proximo quadro,
+# atraso ate a medida), cfg['gancho_main'](m, car) depois de carregar o main.py, cfg['planta_v'](car, v) -> v (planta longitudinal de fora),
+# cfg['gancho_passo'](t, m, car, (x, y, th, v)) no fim de cada ciclo
 
 
 class Mundo:
@@ -79,6 +83,7 @@ def carro_falso(m):
 def carrega_main(cfg):
     m = A.carrega_main()
     m.ALTURA_CAMERA, m.X_CAMERA, m.FOV_HORIZONTAL, m.LINHA_HORIZONTE, m.SINAL_DIRECAO = T.ALT, T.XC, 60.0, T.LH, 1.0
+    m.GUINADA_CAMERA, m.MEDE_GUINADA = 0.0, False   # a camera sintetica e reta (a guinada do main.py e a do carro real); calibracao ligada no disco nao anda
     m.H_CHAO = m.homografia_pinhole()
     m.GUIA, m.ADAS_ON, m.GRAVA_QUADROS, m.BUSCA_ARCO, m.BUSCA_RE = 'cones', False, False, False, False
     m.HORIZONTE_AUTO, m.FILTRO_EKF, m.CLASSIFICADOR_COR = False, False, False   # camera sintetica de geometria exata: o horizonte nao precisa ser aprendido
@@ -94,8 +99,11 @@ def carrega_main(cfg):
 def roda(cfg):
     cfg = {**BASE, **cfg}
     rng = np.random.default_rng(cfg['semente'])
-    m, mu = carrega_main(cfg), Mundo(cfg['R'], cfg['sentido'])
+    m, mu = carrega_main(cfg), cfg.get('mundo') or Mundo(cfg['R'], cfg['sentido'])
     car = carro_falso(m)
+    if cfg.get('gancho_main'):
+        cfg['gancho_main'](m, car)
+    renderiza = getattr(mu, 'renderiza', TC.renderiza)
     caos = cfg.get('caos')   # dict(falta, cor, extras): CAOS NA DETECCAO (leitura_caos.py faz o mesmo so no ajuste). falta/cor = prob. por cone e por quadro; extras = cones a mais, FIXOS no mundo
     if caos:                 # (como um cone de outro corredor ou um reflexo persistente), a 0,3-1,4 m do centro do caminho
         mu.cones = mu.cones + [(str(rng.choice(['verde', 'vermelho'])), float(mu.X[i] - lado * d * np.sin(mu.TH[i])), float(mu.Y[i] + lado * d * np.cos(mu.TH[i])))
@@ -126,11 +134,11 @@ def roda(cfg):
             return z
         m.mede_guia = mede_guia
     L = T.L
-    x, y, th, v, st_ef = 0.0, cfg['y0'], cfg['th0'], 0.0, 0.0
+    x, y, th, v, st_ef = cfg['x0'], cfg['y0'], cfg['th0'], 0.0, 0.0
     n_atraso = max(int(round(cfg['atraso_dir'] / DT)), 0)
     buf = deque([0.0] * (n_atraso + 1), maxlen=n_atraso + 1)
     hist = []          # (t, xf, yf, th) verdadeiros: a camera pede a pose de t - lat_img
-    passo, quadros, pendentes, k_q = [], [], [], 0
+    passo, quadros, pendentes, k_q, t_q = [], [], [], 0, 0.0
     parado_desde, fim, motivo = None, None, 'tempo'
     for k in range(int(cfg['T_FIM'] / DT)):
         t = k * DT
@@ -139,19 +147,21 @@ def roda(cfg):
         hist.append((t, xf, yf, th))
         h = np.array(hist)
         # camera: quadro k_q carimbado em k_q / FPS; a imagem e do instante carimbo - lat_img; entrega depois de lat_proc
-        while t >= k_q / FPS:
-            t_c = k_q / FPS
+        while t >= t_q:
+            t_c = t_q
             k_q += 1
+            t_q, lat_proc = cfg['quadro'](t_c, rng) if cfg.get('quadro') else (k_q / FPS, cfg['lat_proc'])
             if cfg['apagao'] and cfg['apagao'][0] <= t_c < cfg['apagao'][1]:
                 continue
-            ti = max(t_c - cfg['lat_img'], 0.0)
+            ti = max(t_c - cfg['lat_img'] - (rng.uniform(-cfg['jit_img'], cfg['jit_img']) if cfg['jit_img'] else 0.0), 0.0)   # jit_img: a idade do quadro varia de um para outro (fila do V4L2)
             pose = tuple(float(np.interp(ti, h[:, 0], h[:, i])) for i in (1, 2, 3))
-            pendentes.append((t_c + cfg['lat_proc'], TC.renderiza(mu.cones, *pose, rng=rng), t_c, pose))
+            pendentes.append((t_c + lat_proc, renderiza(mu.cones, *pose, rng=rng), t_c, pose))
         while pendentes and pendentes[0][0] <= t:
             _, img, t_c, pose = pendentes.pop(0)
             medida = m.processa_quadro(img, t_c)
+            medida = medida if type(medida) is tuple and len(medida) == 3 else None   # so (e, psi, c); outro retorno (metodo de caminho) nao e medida da guia
             e_v, psi_v, s_v = mu.verdade(*pose)
-            quadros.append(dict(t=t_c, medida=medida, fonte=m._estado.get('fonte_mapa', 0), n_quadro=len(m._estado['desenho_cones'][0]),
+            quadros.append(dict(t=t_c, medida=medida, fonte=m._estado.get('fonte_mapa', 0), n_quadro=len(m._estado.get('desenho_cones', ((),))[0]),
                                 n_mapa=m._estado.get('n_mapa', np.nan), vistos=mu.a_vista(*pose), e_v=e_v, psi_v=psi_v,
                                 nis=m._estado.get('nis', np.nan), n_rej=m._estado.get('n_rej', 0)))
         # ciclo de controle, como o _laco_de_controle do main.py
@@ -167,20 +177,25 @@ def roda(cfg):
         w = cfg['ganho_dir'] * v / L * np.tan(st_ef)
         x, y, th = x + v * np.cos(th) * DT, y + v * np.sin(th) * DT, th + w * DT
         car.w_imu = cfg['escala_gyro'] * w + cfg['bias_gyro'] + cfg['ruido_gyro'] * rng.normal()
-        car.w = v / L * np.tan(car.st)
-        a = (-0.6 if v > 0 else 0.0) if car.u <= -0.99 else float(np.clip((car.vref - v) / 0.5, -0.9, 0.9))
-        v = max(v + a * DT, 0.0)
-        car.v = v
+        car.w = car.v / L * np.tan(car.st)
+        if cfg.get('planta_v'):
+            v = cfg['planta_v'](car, v)
+        else:
+            a = (-0.6 if v > 0 else 0.0) if car.u <= -0.99 else float(np.clip((car.vref - car.v) / 0.5, -0.9, 0.9))
+            v = max(v + a * DT, 0.0)
+        car.v = cfg['escala_v'] * v   # o carro mede v pelo encoder
+        if cfg.get('gancho_passo'):
+            cfg['gancho_passo'](t, m, car, (x, y, th, v))
         if not np.isnan(s_v) and s_v > mu.S_fim:
             fim, motivo = t, 'chegou'
             break
-        if not np.isnan(e_v) and abs(e_v) > 0.9:
+        if not np.isnan(e_v) and abs(e_v) > cfg['e_fora']:
             fim, motivo = t, 'saiu do corredor'
             break
         if t > 3.0 and v < 0.03:
             parado_desde = parado_desde if parado_desde is not None else t
-            if t - parado_desde > 5.0:
-                fim, motivo = t, 'parado ha 5 s'
+            if t - parado_desde > cfg.get('parada_s', 5.0):
+                fim, motivo = t, f"parado ha {cfg.get('parada_s', 5.0):.0f} s"
                 break
         else:
             parado_desde = None

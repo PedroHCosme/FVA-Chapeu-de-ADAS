@@ -556,6 +556,11 @@ class Car:
 	# get image data
 	def get_image(self, gray=False):
 		return self.cam.get_image(gray)
+
+	# (quadro mais recente, instante dele no car.t) ou (None, None). O instante e o da chegada do quadro, nao o de quando o laco chamou
+	def get_image_t(self, gray=False, timeout=1.0):
+		img, t = self.cam.get_latest(gray, timeout)
+		return img, (None if t is None else t - self.tinit)
 		
 	########################################
 	# get ultrasonic distance

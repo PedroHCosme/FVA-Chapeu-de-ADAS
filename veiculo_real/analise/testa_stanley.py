@@ -35,6 +35,7 @@ T_IMG = (H, W, 3)
 def carrega():
 	m = A.carrega_main()
 	m.ALTURA_CAMERA, m.X_CAMERA, m.FOV_HORIZONTAL, m.LINHA_HORIZONTE, m.SINAL_DIRECAO = ALT, XC, 60.0, LH, 1.0
+	m.GUINADA_CAMERA = 0.0   # a camera sintetica e reta (a guinada do main.py e a do carro real)
 	m.H_CHAO = m.homografia_pinhole()
 	m.K_STANLEY, m.V_REF = 2.0, 1.0   # os limites abaixo valem para K 2 e 1 m/s, qualquer que seja a sintonia do main.py
 	m.K_SOFT, m.BUSCA_ARCO, m.BUSCA_RE = 0.3, False, False
@@ -236,7 +237,7 @@ def roda_main(**troca):
 	cv2_falso = types.SimpleNamespace(FONT_HERSHEY_SIMPLEX=0, putText=lambda *a: None, IMWRITE_PNG_COMPRESSION=16, imwrite=imwrite_falso)
 	sys.modules['fva_car'], sys.modules['fva_car.filter'], sys.modules['cv2'] = pacote, pacote.filter, cv2_falso
 	src = (REAL / 'main.py').read_text(encoding='utf-8')
-	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), SINAL_DIRECAO='1.0', CLASSIFICADOR_COR='False', MAPA_CONES='False', SUPERVISOR="'nitido'"), **troca)   # chaves isoladas das do disco
+	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), GUINADA_CAMERA='0.0', MEDE_GUINADA='False', VIDEO_BEV='False', SINAL_DIRECAO='1.0', CLASSIFICADOR_COR='False', MAPA_CONES='False', SUPERVISOR="'nitido'"), **troca)   # chaves isoladas das do disco
 	for nome, valor in troca.items():
 		src, n = re.subn(rf'(?m)^{nome}(\s*)=\s*[^#\n]*', rf'{nome}\g<1>= {valor}  ', src)
 		assert n == 1, f'{nome} nao encontrado no main.py'
@@ -278,8 +279,11 @@ def teste_modos():
 		roda_main(GUIA="'fita'", TEMPO_CORRIDA='2.0', T_SEM_FITA='0.5', BUSCA_ARCO='False', BUSCA_RE='False')
 		_CarFalso.encoder_ok, _CarFalso.fita_ate = True, 1e9
 		assert _CarFalso.ultimo.u == -1.0, 'fita perdida com encoder zerado nao freou'
+		_, pasta3 = roda_main(GUIA="'fita'", MEDE_GUINADA='True', GUINADA_CAMERA='7.0')   # calibracao: camera sintetica reta, fita paralela -> 0 (o 7 do main e ignorado)
+		texto = Path(pasta3, 'guinada.txt').read_text()
+		assert abs(float(texto.split('= ')[1].split()[0])) < 0.5 and _CarFalso.ultimo.u == -1.0 and _CarFalso.ultimo.v == 0.0, f'MEDE_GUINADA: {texto}'
 	print("4. main.py com Car falso: corrida grava os logs, le a fita a +3 cm e esterca para a esquerda; teto do acelerador aplicado; "
-	      "video publica os pixels usados e a fita; fita perdida freia mesmo com o encoder zerado")
+	      "video publica os pixels usados e a fita; fita perdida freia mesmo com o encoder zerado; MEDE_GUINADA nao anda e grava guinada.txt ~0")
 
 
 if __name__ == '__main__':

@@ -13,4 +13,16 @@ __pycache__/
 veiculo_real/**/analise.png
 veiculo_real/**/analise.txt
 veiculo_real/analise/*.png
+veiculo_real/analise/saida/
+veiculo_real/analise/figuras_chaves/
+# caches dos rotulos (regeraveis); os .json de rotulo/modelo entram no repositorio
+veiculo_real/analise/rotulos/*.pkl
+veiculo_real/analise/rotulos/*.npz
+veiculo_real/analise/rotulos/*.npy
+veiculo_real/analise/rotulos/*.txt
+# coleta crua da GUI: so a pasta e o LEIAME ficam no repositorio (o script guarda o que for novo em ensaios/real)
+ensaios/_entrada/*
+!ensaios/_entrada/LEIAME.txt
 veiculo_real/tools/aula_simulada*/
+# roteiros de ensaio gerados (pandoc), como os demais PDFs
+veiculo_real/ROTEIRO_*.pdf
