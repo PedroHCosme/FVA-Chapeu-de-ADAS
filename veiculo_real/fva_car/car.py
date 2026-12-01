@@ -507,7 +507,10 @@ class Car:
 		self.u = np.clip(u, -CAR['ACCELMAX'], CAR['ACCELMAX'])
 		
 		# medida de seguranca
-		if np.abs(self.v) > CAR['VELMAX']:
+		# acima do limite so pode frear: u = 0 deixava o acelerador (que o servos.py integra) onde estava e o carro seguia a 1,6 m/s (1/12, 14 m)
+		if self.v > CAR['VELMAX']:
+			self.u = min(self.u, 0.0)
+		elif self.v < -CAR['VELMAX']:
 			self.u = 0.0
 			
 		# controlador linearizante

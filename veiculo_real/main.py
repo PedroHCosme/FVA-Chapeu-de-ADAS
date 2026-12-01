@@ -7,7 +7,7 @@
 # DELT - Escola de Engenharia
 # Universidade Federal de Minas Gerais
 ########################################
-# CARRO REAL: segue a fita amarela com o Stanley (camera), velocidade pelo PD + feedforward
+# CARRO REAL: segue o corredor de cones com o Stanley (camera), velocidade pelo PD + feedforward
 # e supervisor ADAS (ultrassom). Cada corrida grava car.csv, sonar.csv e lateral.csv.
 #
 # O carro so esterca sozinho com a chave de DIRECAO do radio em AUTO (em RC o car.set_steer obedece ao radio).
@@ -20,21 +20,18 @@
 #
 #   TAG          parametros                                  codigo
 #   [ENSAIO]     V_REF, V_CURVA, rampa, duracao              (usados em [VELOCIDADE] e [CORRIDA])
-#   [LIMITES]    V_GUARDA, teto do acelerador, fita perdida  (usados em [VELOCIDADE], [DIRECAO], [FITA])
-#   [VELOCIDADE] KP, TD, K_FF, TAU_FF                        PD + feedforward, alvo, rampa, fita perdida
+#   [LIMITES]    V_GUARDA, teto do acelerador, corredor perdido  (usados em [VELOCIDADE], [DIRECAO], [CONES])
+#   [VELOCIDADE] KP, TD, K_FF, TAU_FF                        PD + feedforward, alvo, rampa, corredor perdido
 #   [CONTROLE]   --                                          control_func: o ciclo de controle (junta tudo)
 #   [FUZZY]      F_PARE, PTS_REF_*                           supervisor fuzzy (fator de velocidade pela confianca)
 #   [ADAS]       sonar, frenagem, lider                      emergencia e camada suave
 #   [CAMERA]     altura, FOV, horizonte inicial              homografia pixel -> chao
-#   [HORIZONTE]  H_JANELA, H_TROCA...                        aprende LINHA_HORIZONTE andando
-#   [FITA]       cor (HSV, classificador), geometria         mascara amarela, ajuste do arco, RANSAC, regra da parede
-#   [CONES]      Lab, formato do cone, corredor              cones -> corredor (e, psi_e, c)
+#   [CONES]      Lab, formato do cone, corredor              cones -> corredor (e, psi_e, c); arco de circulo (_circulo, _no_eixo)
 #   [MAPA]       atraso da camera, casamento, esquecimento   pose (giroscopio + odometro), mapa local de cones
-#   [EKF]        Q, R, P, portao                             filtro sobre (e, psi_e, c)
-#   [DIRECAO]    Stanley, L_CARRO, BATENTE                   Stanley, previsao da fita, fusao da medida
+#   [QUADRO]     --                                          processa_quadro: um quadro da camera -> medida do corredor
+#   [DIRECAO]    Stanley, L_CARRO, BATENTE                   Stanley, previsao do corredor entre quadros
 #   [CAMINHO]    -- (numeros em fva_car/caminho.py)          CAMINHO = 'novo': fileiras de cones no lugar de visao, Stanley e velocidade
-#   [BUSCA]      arco, re, tempos                            maquina de estados da busca da fita
-#   [VIDEO]      taxas e cores do video                      quadro da GUI, gravacao do mp4 e dos quadros
+#   [VIDEO]     taxas e cores do video                      quadro da GUI, gravacao do mp4 e dos quadros
 #   [THREAD]     --                                          thread de visao
 #   [LOGS]       TELEMETRIA_HZ                               car.csv, sonar.csv, lateral.csv, telemetria
 #   [CORRIDA]    --                                          laco de controle e __main__
@@ -53,22 +50,13 @@ import os
 # (os testes em analise/ trocam estes nomes por texto: um por linha, no formato NOME = valor  # comentario)
 ########################################
 # --- O QUE O CARRO SEGUE
-GUIA           = 'cones' # 'cones' = corredor de cones (verde a esquerda, vermelho a direita) | 'fita' = fita amarela no chao
-CAMINHO        = 'atual' # 'atual' = metodo de hoje | 'novo' = fileiras de cones (fva_car/caminho.py; SPEC_CAMINHO.md). So vale com GUIA = 'cones'
+CAMINHO        = 'atual' # 'atual' = metodo de hoje | 'novo' = fileiras de cones (fva_car/caminho.py; SPEC_CAMINHO.md)
 
 # --- SEGURANCA
 ADAS_ON        = False  # False = sem supervisor (SEGUREM o carro)
 EXIGE_DIRECAO_AUTO = False   # chave de DIRECAO do radio em RC (ou radio sem sinal: o car.py esterca -20 graus sozinho): o carro NAO anda e avisa na saida
 
-# --- VISAO DA FITA (a cor e a geometria: blocos [FITA] e [HORIZONTE])
-CLASSIFICADOR_COR = True   # True = a cor da fita sai de uma regressao logistica treinada nos rotulos (analise/rotulos), no lugar das regras do bloco [FITA]; False = regras (FILTRO_RELATIVO ou S_MIN)
-FILTRO_RELATIVO = True  # (so vale com CLASSIFICADOR_COR = False) True = aguenta reflexo: compara a amarelidade com o chao da mesma linha, em vez de exigir saturacao (17/11: 68% -> 99% de achados nos quadros rotulados)
-RMS_MAX_FITA   = 0.010   # m -- descarta a medida se os pixels do ajuste final (janela de JANELA_FINA) se espalham mais que isto em torno da curva (fita fina: ~0,6 cm; porta/tenis/mancha larga: > 1 cm). 0 = desligado
-PAREDE_ON      = False  # (17/11: nos 71 quadros rotulados nao mudou nenhuma medida, +17 ms por quadro no PC) tira da fita toda mancha amarela que sobe acima do horizonte (porta, pessoa): chao nao sobe. Depende de LINHA_HORIZONTE (HORIZONTE_AUTO)
-HORIZONTE_AUTO = False  # (26/11: False, LINHA_HORIZONTE medido = 130. No replay de 14 corridas, horizonte fixo e aprendido deram a mesma concordancia quadro x mapa, e o aprendido troca a escala no meio da corrida) aprende LINHA_HORIZONTE andando (a inclinacao da camera muda de uma corrida para outra: 100 a 265 nos logs de 03 a 12/11). Cones: ponto de fuga das
-                        # duas fileiras; fita: a largura da fita na imagem cresce linearmente com a linha e some no horizonte. False = fica LINHA_HORIZONTE
-
-# --- MAPA LOCAL DE CONES (so vale com GUIA = 'cones'; numeros no bloco [MAPA])
+# --- MAPA LOCAL DE CONES (numeros no bloco [MAPA])
 MAPA_CONES     = True  # True = os cones ja vistos ficam guardados no referencial do odometro (rumo pelo giroscopio) e o corredor e ajustado com eles: nao some quando so 1 cone esta a vista. Tambem corrige o atraso da camera (MAPA_ATRASO_CAMERA)
 FONTE_UNICA_MAPA = True  # (so vale com MAPA_CONES) True = o corredor sai SO do mapa (o quadro entra no mapa antes do ajuste, entao a informacao nova ja esta la); se o mapa falha, sem medida (a previsao segue). Sem troca entre mapa e quadro:
                          # a troca dava salto mediano de 16 cm e 13 graus (logs reais de 19 e 24/11). False = MAPA_PRIMEIRO decide a ordem e o outro e plano B. Replay de 14 corridas (26/11): ruido de e 3,0 -> 1,8 cm, p90 18,6 -> 10,0 cm, cobertura 81% igual
@@ -76,22 +64,19 @@ REINICIA_MAPA  = 4       # (so vale com FONTE_UNICA_MAPA) quadros SEGUIDOS em qu
 MAPA_PRIMEIRO  = True  # (so vale com MAPA_CONES e FONTE_UNICA_MAPA = False) True = o corredor sai primeiro dos cones do MAPA (com os de perto, que a camera nao ve) e o quadro sozinho e o plano B. False = quadro primeiro, mapa so de reserva (~4% dos quadros na simulacao). Sem vencedor claro com caos na deteccao (analise/sim_caos.py)
 CAMERA_ULTIMO_QUADRO = False  # True = uma thread da camera esvazia a fila do V4L2 e a visao pega sempre o quadro mais recente, carimbado quando ele CHEGOU (car.get_image_t). False = cap.read() com a fila cheia (carimbo = antes do read; idade do quadro 30-200 ms, variavel). Com True a compensacao vale ATRASO_SEM_FILA, nao MAPA_ATRASO_CAMERA. Nao testado no carro real (19/11)
 
-# --- ESTIMACAO E SUPERVISAO (as duas no padrao = comportamento de antes: cada medida vira a previsao; parada por D_SEM_FITA e T_SEM_FITA)
-FILTRO_EKF     = False  # True = EKF sobre (e, psi_e, c): medida cuja distancia de Mahalanobis passa de GATE_CHI2 e ignorada (porta, tenis, cone falso)
+# --- SUPERVISAO (cada medida vira a previsao; parada por D_SEM_FITA e T_SEM_FITA no 'nitido')
 SUPERVISOR     = 'fuzzy'   # 'fuzzy' = fator de velocidade de 0 a 1 pela confianca (v_alvo * fator; abaixo de F_PARE o carro freia) | 'nitido' = so D_SEM_FITA e T_SEM_FITA
 PARTIDA_LIVRE  = True   # True = na 1a partida (ate v >= V_PARTIDA) o alvo e V_REF, sem descer pelo esterco (V_CURVA) nem pelo fator do fuzzy: o carro vence a faixa morta do ESC e sai do lugar. Abaixo de F_PARE o fuzzy ainda freia. False = o alvo de sempre. Nao testado no carro real (19/11)
 PROPAGA_COM_GIRO = True  # True = entre quadros a previsao do corredor anda com o esterco EFETIVO, inferido do giroscopio (delta = atan(L_CARRO * w / v)), e nao com o esterco COMANDADO (que chega ~0,27 s atrasado, com ganho ~0,85: a 1 m/s ou mais o erro da previsao vira tranco de 15-30 graus a cada quadro novo). Sem giroscopio ou abaixo de V_GIRO_MIN: o comandado. Nao testado no carro (19/11)
-MEDE_GUINADA   = False  # True = corrida de CALIBRACAO, o carro NAO anda: mede GUINADA_CAMERA (e LINHA_HORIZONTE) com o carro parado e PARALELO a uma fita amarela reta ~3 m a frente
-                        # (regua: roda dianteira e traseira a mesma distancia da fita, 3 mm de diferenca no maximo = 0,5 grau). Rode ~15 s; o resultado sai na tela e em guinada.txt
-                        # (e guinada.csv, quadro a quadro) na pasta da corrida. Copie o valor para GUINADA_CAMERA, volte para False. Fazer no inicio de cada dia de ensaio
 VEL_POR_CURVATURA = True # True = o alvo de velocidade cai pela curvatura MEDIDA a frente (limite v^2*kappa <= A_LAT_CURVA), alem de cair pelo esterco atual. False = so pelo esterco (V_CURVA). O esterco chega ~0,5 s depois da curva aparecer: a 1,5 m/s isso e 0,75 m de curva sem freio.
                           # Cones: a curvatura vem de um ajuste separado (_curva_a_frente, PESO_K_FRENTE), ~2 m antes da curva. Simulador (26/11): a 0,7 m/s nao muda nada; a 1,0-1,2 m/s entra mais devagar
                           # (R 1,5: 0,45 contra 0,63 m/s) mas nao melhorou erro nem chegadas (o freio pelo esterco ja bastava la). O sim freia melhor que o carro real (so desliza, ~0,6 m/s^2): testar na pista
-FF_CURVATURA   = False   # True = o Stanley ganha o esterco que a curvatura medida pede (atan(L*kappa)/G_ESTERCO). Sem ele o carro corre por fora na curva: e ~ (K_SOFT+v)/K * tan(L*kappa) = 16 cm a 0,8 m/s e raio 1,5 m (logs de 23/11: +13 cm na esquerda, -8 na direita)
+CONTROLADOR    = 'pp'   # 'stanley' | 'pp' (pure pursuit, [DIRECAO]: mira um ponto da fita a Ld = PP_LD0 + PP_KV*v a frente). Simulador sem IMU (agente4, 01/12): o pp zera o esterco no batente em reta (22% -> 0-1%) e e menos oscilante; na curva so ajuda onde ha caminho. Nao testado no carro real
+FF_CURVATURA   = False   # (so com 'stanley') True = o Stanley ganha o esterco que a curvatura medida pede (atan(L*kappa)/G_ESTERCO). Sem ele o carro corre por fora na curva: e ~ (K_SOFT+v)/K * tan(L*kappa) = 16 cm a 0,8 m/s e raio 1,5 m (logs de 23/11: +13 cm na esquerda, -8 na direita)
 
-# --- BUSCA DA FITA (as duas False: so freia e espera a fita aparecer)
-BUSCA_ARCO     = False  # etapa 1
-BUSCA_RE       = False  # etapa 2 (sem sensor atras: SEGUREM o carro nos primeiros testes)
+# --- PARTIDA E BAIXA VELOCIDADE (analise de 1/12, analise/partida_1dez/; numeros no bloco [PARTIDA])
+LEI_PARTIDA    = False  # False | 'remendo' (= True) | 'th' (remendo + malha de acelerador, ver _u_th). 'remendo' = (1) arrancada por limiar: acelerador rapido ate perto do limiar de arrancada aprendido e devagar ate v > V_MOVE (hoje 3-13 s parado com u = KP*V_REF = 0,14); (2) caminho perdido / fuzzy < F_PARE = PAUSA: segura o acelerador por T_PAUSA e depois baixa so ate o piso (limiar - PISO_MARGEM), sem zerar a lei; so PARA de verdade (u = -1 ate 0, zera a lei) depois de T_PARA, no ADAS ou carro preso; (3) acelerador limitado a limiar + (vdes + V_FOLGA)/G_NOM (sem windup: a 061115 foi de 0 a 1,15 m/s). False = a lei de sempre. Nao testado no carro real
+WATCHDOG_S     = None   # s -- (servos.py) None = desligado. Sem set_torque por este tempo (laco de controle travado: 0,2 a 3,8 s em 25 corridas) o servos.py nao deixa mais o acelerador SUBIR (segura se o ultimo u era positivo); sem set_torque por 4x este tempo ele baixa o acelerador (u equivalente -0,5). Sem isto, o u = +1 do instante da trava sobe 12,5 graus em 1,3 s (063116: v 1,59). Sugestao: 0.25. Nao testado no carro real
 
 # --- VIDEO E GRAVACAO
 VIDEO_VISAO    = True   # transmite a visao para a aba Camera da GUI, porta 8080
@@ -102,16 +87,17 @@ VIDEO_BEV      = True  # True = o video da GUI ganha, ao lado do quadro, a vista
 ########################################
 # PARAMETROS [ENSAIO] condicoes da corrida
 ########################################
-V_REF          = 1.3   # m/s -- velocidade de cruzeiro na reta
-V_CURVA        = 0.6    # m/s -- alvo com a direcao no batente (entre 0 e 20 graus cai linear de V_REF ate aqui)
+V_REF          = 1   # m/s -- velocidade de cruzeiro na reta
+V_CURVA        = 0.7    # m/s -- alvo com a direcao no batente (entre 0 e 20 graus cai linear de V_REF ate aqui)
 TAXA_RAMPA_V   = 0.9    # m/s^2 -- inclinacao maxima da referencia, subindo e descendo
 A_LAT_CURVA    = 0.33   # m/s^2 -- (so vale com VEL_POR_CURVATURA) aceleracao lateral admitida: v <= sqrt(A_LAT_CURVA / curvatura). 0,33 = a curva de raio 1,5 m a 0,7 m/s, a velocidade em que ela foi validada (analise/sim_curva_mapa.py); raio 3 m -> 1,0 m/s, raio 5 m -> 1,3 m/s. Ainda sem medida no carro
-ANTECIPA_DIRECAO = 0.0  # s -- (0 desliga) o Stanley age sobre a fita prevista este tempo a frente (o atraso medido da direcao e 0,30-0,36 s): a roda vira antes da curva
-E_MAX_CONES    = 0.85 #valor original 0.6    # m -- (GUIA = 'cones') corredor com |e| maior que isto e descartado. 0,6 = o de antes (E_MAX_FITA); o carro que abre na curva e passa da fileira para e nunca mais anda (26/11: e 0,7-1,0 m por 25 s)
-PESO_K_FRENTE  = 0.05  # (so vale com VEL_POR_CURVATURA e GUIA = 'cones') a priori da curvatura no ajuste separado que so serve ao limite de velocidade (a do Stanley usa PESO_K)
+ANTECIPA_DIRECAO = 0.33  # s -- (0 desliga) o Stanley age sobre a fita prevista este tempo a frente (o atraso medido da direcao e 0,30-0,36 s): a roda vira antes da curva
+E_MAX_CONES    = 0.85 #valor original 0.6    # m -- corredor com |e| maior que isto e descartado. 0,6 = o de antes; o carro que abre na curva e passa da fileira para e nunca mais anda (26/11: e 0,7-1,0 m por 25 s)
+PESO_K_FRENTE  = 0.05  # (so vale com VEL_POR_CURVATURA) a priori da curvatura no ajuste separado que so serve ao limite de velocidade (a do Stanley usa PESO_K)
 TAU_CURVATURA  = 0.3   # s -- filtro da curvatura medida para o limite de velocidade: a medida pula entre quadros e o carro nao freia por um quadro ruim
 V_PARTIDA      = 0.3    # m/s -- (so vale com PARTIDA_LIVRE) a partida livre acaba na 1a vez que o carro passa desta velocidade
-TEMPO_CORRIDA  = 50.0   # s -- duracao da corrida
+T_SEM_CAMINHO  = 0.0    # s -- (so CAMINHO = 'novo', sem ADAS) 0 = desligada. Queda do caminho de ate este tempo: segura o acelerador (u = 0) em vez de frear (u = -1, filtros zerados). O servos.py INTEGRA u: freio de 0,1 s tira 7x o que 0,1 s de u = 0,14 poe, entao 1 quadro sem caminho a cada 10 impedia o carro de sair do lugar (1/12). Passou deste tempo: freia como sempre. Sugestao: 0.5
+TEMPO_CORRIDA  = 40.0   # s -- duracao da corrida
 
 ########################################
 # PARAMETROS [LIMITES] seguranca (usados em varios pontos)
@@ -120,7 +106,6 @@ V_GUARDA       = 5    # m/s -- acima disto u = -1 (None desliga). So protege aba
 ACELERADOR_MAX = 20.0   # graus -- teto do acelerador. So limita abaixo do teto do servos.py (~18 graus). Graus -> m/s muda com bateria e piso
 D_SEM_FITA     = 0.6    # m -- andou isto sem ver fita: freia ate ela voltar
 T_SEM_FITA     = 1.0    # s -- este tempo sem medida da fita: freia tambem (nao depende do encoder)
-E_MAX_FITA     = 0.6    # m -- medida com |e| maior que isto nao e a fita: descarta
 
 ########################################
 # PARAMETROS [VELOCIDADE] PD + feedforward (analise/sintonia.py, ponto #5 da fronteira de Pareto)
@@ -134,10 +119,40 @@ K_FF           = 2.9    # m/s^2 por u -- o MAIOR K medido, para o feedforward nu
 TAU_FF         = 0.61   # s -- atraso da planta que o feedforward compensa (0 desliga)
 
 ########################################
+# PARAMETROS [PARTIDA] lei de partida e baixa velocidade (a chave LEI_PARTIDA esta em CHAVES). th = acelerador do servos.py em GRAUS (car.atuador.th_pwm):
+# o servos.py integra u, entao u constante poe 9,46 graus/s por unidade de u. Planta (analise/partida_1dez/): v = G*max(0, th - DB), G ~0,14 m/s por grau, DB ~4 graus
+########################################
+TH_ARR_INI     = 4.6    # graus -- limiar de arrancada ANTES de aprender (mediana de 100+ partidas de 29-30/10: th reconstruido quando v > 0,05). Depois da 1a partida vale o aprendido
+ZONA_LENTA     = 1.0    # graus -- sobe rapido (U_ARR) ate limiar - ZONA_LENTA e devagar (U_BUSCA) dai ate o carro andar
+MARGEM_REARR   = 0.5    # graus -- nas partidas depois da 1a (limiar ja aprendido) o acelerador vai direto a limiar + isto
+U_ARR          = 0.5    # u da subida rapida (4,7 graus/s). A 1a partida das corridas de 1/12 ja era assim (u = 0,5 por 0,5 s) e arrancou em 4 graus
+U_BUSCA        = 0.15   # u da busca do limiar (1,4 graus/s, como a lei antiga: o limiar aprendido sai com o mesmo vies de ~0,7 graus)
+V_MOVE         = 0.05   # m/s -- v medido (media movel de 20) acima disto = o carro arrancou
+T_ATRASO_DET   = 0.5    # s -- do inicio do movimento ate v > V_MOVE (atraso da planta ~0,2 s + media movel); o limiar aprendido = th da deteccao - 9,46*U_BUSCA*T_ATRASO_DET
+V_REPOUSO      = 0.03   # m/s -- abaixo disto por T_REPOUSO s o carro esta parado (volta a arrancada)
+T_REPOUSO      = 0.5    # s
+TH_ARR_MAX     = 11.0   # graus -- a busca desiste aqui (carro preso / sem tracao: a 061115 e a 060229 passaram de 15 graus sem andar). Abaixo da v ~1 m/s que 11 graus dariam solto
+T_PRESO        = 3.0    # s -- solta o acelerador por este tempo e tenta de novo, N_TENTATIVAS vezes (depois fica parado ate o caminho cair por T_PARA)
+N_TENTATIVAS   = 3
+G_FF           = 0.20   # m/s por grau -- o MAIOR G medido: o alvo de acelerador da subida (limiar + vdes/G_FF) nunca empurra demais
+K_TH           = 0.5    # u por grau de erro do acelerador na subida (satura em U_SUBIDA)
+K_IN           = 1.0    # (LEI_PARTIDA = 'th') u por grau de erro do acelerador (malha interna: constante de tempo 1/(9,46*K_IN) = 0,1 s)
+KI_TH          = 3.0    # (th) graus/s de ajuste do acelerador por m/s de erro de velocidade (malha externa lenta: G*KI_TH = 0,4 rad/s, bem abaixo do atraso 0,8 s da planta)
+TRIM_MAX       = 4.0    # (th) graus -- limite do ajuste da malha externa (cobre G de 0,09 a 0,3 com G_FF 0,2 em V_REF 0,7: anti-windup por limite + integra so com a malha interna seguindo)
+T_LEAD         = 0.6    # s -- (th) avanco: o alvo de acelerador ganha T_LEAD*dvdes/dt/G_FF (o tau da planta; a velocidade nao fica atras da rampa)
+U_SUBIDA       = 0.4    # u maximo na subida (3,8 graus/s)
+T_SUBIDA       = 3.0    # s -- a subida acaba aqui, ou quando v > FRACAO_SUBIDA*vdes, e a lei de sempre (PD + FF) assume
+FRACAO_SUBIDA  = 0.85
+G_NOM          = 0.14   # m/s por grau -- G tipico (1/12 ajustado: 0,14; bateria fraca 0,09; 1/10 ate 0,3): o teto do acelerador e limiar + (vdes + V_FOLGA)/G_NOM
+V_FOLGA        = 0.35   # m/s -- folga do teto acima do vdes (com G 0,09 o carro ainda chega a 97% de V_REF)
+T_PAUSA        = 0.5    # s -- caminho perdido ate aqui: segura o acelerador e a referencia (u = 0)
+T_PARA         = 2.0    # s -- caminho perdido por mais que isto: parada de verdade (u = -1 ate 0, lei zerada). ADAS: parada de verdade na hora
+PISO_MARGEM    = 1.5    # graus -- na pausa o acelerador baixa so ate limiar aprendido - isto (abaixo do limiar o motor nao empurra: o carro desacelera igual, e o retorno leva ~0,5 s e nao 3 s)
+
+########################################
 # PARAMETROS [FUZZY] supervisor fuzzy (a chave SUPERVISOR esta em CHAVES)
 ########################################
 F_PARE         = 0.1    # SUPERVISOR 'fuzzy': fator abaixo disto = freia
-PTS_REF_FITA   = 150    # pixels de fita que valem "muitos" para o supervisor
 PTS_REF_CONES  = 8      # cones que valem "muitos" para o supervisor
 
 ########################################
@@ -168,45 +183,10 @@ V_LIDER_MIN    = 0.2    # m/s -- acima disto o obstaculo conta como lider que an
 ALTURA_CAMERA  = 0.255  # m -- altura do centro da lente ao chao
 X_CAMERA       = 0.175  # m -- lente a frente (+) ou atras (-) do eixo dianteiro
 FOV_HORIZONTAL = 60.0   # graus -- abertura horizontal da webcam
-LINHA_HORIZONTE = 130   # pixel -- linha da imagem onde o chao some ao longe: da a inclinacao da camera (valor inicial se HORIZONTE_AUTO). 130 = montagem de 24/11 (172 em 19/11)
-GUINADA_CAMERA = 4    # graus, + = camera virada para a ESQUERDA do eixo do carro. Mede-se com analise/mede_guinada.py (carro parado e alinhado sobre uma fita reta). 0 = camera reta (como antes de 26/11).
+LINHA_HORIZONTE = 130   # pixel -- linha da imagem onde o chao some ao longe: da a inclinacao da camera. 130 = montagem de 24/11 (172 em 19/11)
+GUINADA_CAMERA = 4    # graus, + = camera virada para a ESQUERDA do eixo do carro. Era medida com o carro parado e alinhado sobre uma fita reta (corrida de calibracao, removida de main.py em 01/12; analise/mede_guinada.py ficou sem ela). 0 = camera reta (como antes de 26/11).
                         # 5 = estimado no replay de 19/11: zera a discordancia entre memoria e quadro na reta (n = 97 janelas); 24/11 inconclusivo (0 a 6). Erro de 1 grau = 1,7 cm de lado a 1 m e o Stanley esterca 1 grau a mais
 RESOLUCAO      = (640, 480)   # (largura, altura) do camera.py
-
-########################################
-# PARAMETROS [HORIZONTE] aprendizado de LINHA_HORIZONTE (a chave HORIZONTE_AUTO esta em CHAVES)
-########################################
-H_JANELA       = 40     # estimativas guardadas (a mediana delas e o horizonte)
-H_MIN_AMOSTRAS = 8      # estimativas minimas antes de trocar o horizonte
-H_TROCA        = 4      # linhas -- so troca se a mediana difere disto (cada troca desloca o chao por um instante)
-H_FAIXA        = (80, 330)   # linhas -- estimativa fora disto e lixo
-
-########################################
-# PARAMETROS [FITA] fita amarela em HSV na escala do OpenCV (H 0-179, S e V 0-255); o camera.py entrega BGR
-########################################
-H_MIN          = 15
-H_MAX          = 42
-S_MIN          = 75     # fita velha/desbotada: 40; pegando madeira clara: 75-90
-V_MIN          = 60
-AMARELO_REL_MIN = 22    # min(R,G) - B acima da mediana da linha; platô 18-26 nos rotulos (<15 px: 88%), 22 no meio; leave-one-run-out 88%
-H_MAX_REL      = 45     # H maximo do filtro relativo
-CLF_REL_PREFILTRO = 10  # so pixels com amarelidade relativa acima disto vao ao classificador (o resto e chao): poupa o Pi
-CLF_P_MIN      = 0.9    # probabilidade minima de ser fita
-# atributos: (amarelidade relativa, min(R,G)-B, R-G, S, V, H); modelo treinado em 29 corridas (analise/classif_fita.py), padronizado: z = (x - MU)/SD, logit = z.W + B
-CLF_MU = np.array([26.0622, 27.3367, 6.7846, 51.518, 176.6996, 25.1004])
-CLF_SD = np.array([16.3494, 17.3539, 8.2247, 30.4572, 36.2027, 6.5685])
-CLF_W  = np.array([-2.0596, 10.5271, 2.4597, -5.707, 2.4088, 0.5173])
-CLF_B  = 1.372
-FAIXA_VISAO   = (0.30, 0.95)   # fracao da altura da imagem que a visao usa (acima: corredor e portas)
-X_MAX_VISAO    = 2.0    # m -- chao mais longe que isto nao entra (la cada pixel vale varios cm)
-JANELA_FITA    = 0.12   # m -- so contam pixels amarelos a menos disto da fita prevista
-JANELA_FINA    = 0.03   # m -- segunda passada do ajuste, e tolerancia do RANSAC
-TRECHO_CURVA   = 0.5    # m -- fita vista num trecho maior que isto: ajusta arco; menor: mantem a curvatura prevista
-C_MAX          = 0.6    # 1/m -- teto da meia curvatura medida (raio de 0,8 m)
-MIN_PIXELS     = 40     # pixels amarelos minimos para medir (pedaco de fita picotada ja basta)
-MAX_PIXELS     = 3000   # acima disto usa uma amostra regular dos pixels
-PAREDE_MARGEM  = 15     # linhas -- acima do horizonte menos isto conta como parede (erro do horizonte aprendido: ~10; a fita fica >= 40 linhas abaixo dele)
-PAREDE_ALCANCE = 100    # linhas acima do horizonte que a visao olha para achar paredes
 
 ########################################
 # PARAMETROS [CONES] cones (analise/cones.py tem os experimentos). Cor em Lab: a > 0 avermelhado, a < 0 esverdeado, ~0 no piso e nas paredes
@@ -225,10 +205,8 @@ CONE_VALE_PX   = 4      # pixels -- vale do contorno de cima entre 2 apices, aba
 X_MAX_CONES    = 5.0    # m -- cone mais longe que isto nao entra
 JANELA_CONES   = 0.25   # m -- cone a mais que isto das fileiras ajustadas e descartado (falso positivo, cor trocada)
 CONE_MIN_PONTOS = 3     # cones minimos para medir
-CONE_MIN_TRECHO = 0.8   # m -- os cones tem que cobrir este trecho em x: 3 ou 4 cones juntos dao inclinacao absurda (visto nos quadros reais)PSI_MAX_CONES  = np.deg2rad(40.0)   # rad -- medida com |psi_e| maior que isto nao e o corredor...
-PSI_MAX_PREVISTA = np.deg2rad(70.0)   # rad -- ...a menos que concorde com a previsao do carro (PORTAO_PREV_*): ai o carro esta mesmo torto. Sem isto, torto alem de 40 graus = sem medida = para e nunca mais ve nada
-PORTAO_PREV_E  = 0.25   # m -- concorda com a previsao: |e - e_prevista| menor que isto...
-PORTAO_PREV_PSI = np.deg2rad(15.0)   # rad -- ...e |psi - psi_prevista| menor que isto
+CONE_MIN_TRECHO = 0.8   # m -- os cones tem que cobrir este trecho em x: 3 ou 4 cones juntos dao inclinacao absurda (visto nos quadros reais)
+C_MAX          = 0.6    # 1/m -- teto da meia curvatura medida (raio de 0,8 m)
 CONE_MIN_CURVA = 5      # cones e trecho minimos para ajustar a curvatura; menos: mantem a prevista
 TRECHO_CONES   = 1.0    # m
 CURVA_PRIOR_ZERO = True # True = a curvatura do ajuste e puxada para 0 (reta), nao para a prevista: a prevista realimentava arcos absurdos (arco quase perpendicular ao corredor numa reta, replay 013134). False = puxa para a prevista
@@ -263,16 +241,6 @@ MAPA_X_MIN     = 0.2     # m -- cone do mapa mais perto que isto do eixo diantei
 MAPA_MAX_CONES = 40        # cones guardados no mapa (nunca deve chegar a isto num corredor: guarda os mais perto)
 
 ########################################
-# PARAMETROS [EKF] filtro (a chave FILTRO_EKF esta em CHAVES)
-########################################
-Q_FILTRO       = (0.02, 0.03, 0.05)   # desvio do processo por RAIZ de metro andado: e [m], psi [rad], c [1/m]
-R_FITA         = (0.03, np.deg2rad(3.0), 0.15)   # desvio da medida da fita: e [m], psi [rad], c [1/m]
-R_CONES        = (0.08, np.deg2rad(4.0), 0.20)   # idem para os cones (no banco o ruido deles era ~16x o da fita)
-P_INICIAL      = (0.40, 0.50, 0.30)   # desvio antes da 1a medida (a 1a medida reinicia o filtro nela)
-GATE_CHI2      = 11.34  # 99% com 3 graus de liberdade: inovacao com distancia de Mahalanobis ao quadrado maior que isto e ignorada
-N_REINICIA     = 5      # medidas ignoradas e coerentes entre si, seguidas: a MEDIDA e que estava certa, o estado errado -> reinicia nela
-
-########################################
 # PARAMETROS [DIRECAO] Stanley
 #   delta = psi_e + arctan(K_STANLEY * e / (K_SOFT + v))
 #   e     [m]   distancia lateral da fita ao centro do eixo dianteiro (> 0 = fita a esquerda do carro)
@@ -280,6 +248,9 @@ N_REINICIA     = 5      # medidas ignoradas e coerentes entre si, seguidas: a ME
 ########################################
 K_STANLEY      = 2.33   # 1/s -- taxa de convergencia do erro lateral
 K_SOFT         = 0.7    # m/s -- evita K_STANLEY*e/v explodir com v pequeno. Era 0,2: a 0,3-0,5 m/s o ganho efetivo K/(K_SOFT+v) saturava o batente com 8-14 cm de erro. Simulado (analise/ganho_stanley.py): batente 24% -> 9%, inversoes do esterco 1,06 -> 0,74 /s, |e| 5,7 -> 3,6 cm. Nao testado no carro real
+PP_LD0         = 1.2    # m -- (CONTROLADOR = 'pp') distancia de mira Ld = max(PP_LD_MIN, PP_LD0 + PP_KV*v). Bancada sem IMU (agente4, n=20, pista de 01/12): Ld 1,2 = 17/20, 1,0 = 14/20, 0,8 = 12/20 no 'atual'. Sim com caminho conhecido (agente3) preferiu 0,25+0,8v: la nao ha atraso nem ruido de visao. Para comparar: PP_LD0 = 0.25, PP_KV = 0.8 (0,81 m a 0,7 m/s)
+PP_KV          = 0.0    # s
+PP_LD_MIN      = 0.5    # m -- piso de Ld (a v ~ 0 o ganho 2L/Ld explodiria)
 SINAL_DIRECAO  = 1.0    # +1 se a fita a esquerda vira as rodas para a ESQUERDA; senao -1
 TRIM_DIRECAO   = 1.0    # graus -- somado a todo comando de direcao (servos.set_trim)
 L_CARRO        = 0.36   # m -- entre-eixos; preve a fita entre quadros e nos vaos
@@ -291,32 +262,10 @@ FF_MAX         = np.deg2rad(12.0)   # rad -- teto do feedforward
 V_GIRO_MIN     = 0.3   # m/s -- (so vale com PROPAGA_COM_GIRO) abaixo disto atan(L*w/v) explode com o ruido do giroscopio: vale o esterco comandado
 
 ########################################
-# PARAMETROS [BUSCA] fita perdida -> 1) arco para a frente, para o lado onde ela sumiu -> 2) re pelo caminho ja percorrido -> 3) desiste e para
-# As duas chaves BUSCA_ARCO e BUSCA_RE estao em CHAVES; False: so freia e espera a fita aparecer.
-########################################
-V_BUSCA        = 0.3    # m/s -- velocidade do arco
-D_ARCO         = 1.0    # m -- maior distancia do arco
-T_ARCO         = 5.0    # s -- maior tempo do arco (vale mesmo com o encoder lendo zero)
-V_RE           = 0.25   # m/s -- velocidade da re
-K_RE           = 0.075  # u por m/s de erro -- 1/3 de KP: o servos.py integra a re 3 vezes mais rapido
-ACELERADOR_RE_MAX = 12.0   # graus -- teto do acelerador na re
-D_RE_MAX       = 2.0    # m -- maior distancia da re (inclui desfazer o arco)
-T_RE_MAX       = 16.0   # s -- maior tempo da re
-T_PARAR        = 4.0    # s -- espera o carro parar antes de trocar de marcha
-V_PARADO       = 0.05   # m/s -- abaixo disto conta como parado
-T_RETOMADA     = 0.3    # s -- depois de voltar para a frente, tempo para a visao ter quadro novo
-V_RETOMADA     = 0.5    # m/s -- teto de velocidade depois de reencontrar a fita, ate andar D_PROGRESSO nela
-MAX_BUSCAS     = 3      # buscas seguidas sem andar D_PROGRESSO na fita: desiste (ex.: fita acabou)
-D_PROGRESSO    = 2.0    # m -- andou isto seguindo a fita: zera a contagem de buscas
-MIN_PIXELS_BUSCA = 150  # pixels usados para aceitar a fita durante a busca (mais exigente: nao confundir com porta ou caixa)
-TRECHO_BUSCA   = 0.25   # m -- trecho minimo de fita para aceitar durante a busca
-CODIGO_BUSCA = {None: 0, 'arco': 1, 're_parando': 2, 're': 3, 're_saindo': 4, 'retomando': 5, 'desistiu': 6}   # coluna busca do lateral.csv
-
-########################################
 # PARAMETROS [VIDEO] taxas e cores do quadro da GUI
-#   vermelho = amarelo ignorado | verde = pixels usados | magenta = fita ajustada | branco = eixo do carro | ciano = FAIXA_VISAO
+#   vermelho/verde = cones | magenta = centro do corredor | branco = eixo do carro | ciano = linha do horizonte da visao (CONE_LINHAS)
 ########################################
-VIDEO_HZ       = 10.0   # Hz -- quadros do video; a compressao so roda com a GUI conectada
+VIDEO_HZ      = 10.0   # Hz -- quadros do video; a compressao so roda com a GUI conectada
 GRAVA_HZ       = 2.0    # Hz -- quadros guardados por segundo; vao para logs/<corrida>/quadros/ depois que o carro para
 GRAVA_VIDEO_HZ = 10.0   # Hz -- quadros do mp4; e tambem a velocidade de reproducao, entao use a taxa real da camera ou menos
 COR_IGNORADO, COR_USADO = (0, 0, 255), (0, 255, 0)
@@ -337,7 +286,7 @@ _estado = {}                          # memoria compartilhada entre as chamadas 
 _vdes_filt = AlphaFilter(alpha=1.0)   # alpha recalculado a cada chamada com car.dt
 
 ########################################
-# CODIGO [VELOCIDADE] controle de velocidade (PD + feedforward), alvo, rampa, chave de direcao do radio, fita perdida
+# CODIGO [VELOCIDADE] controle de velocidade (PD + feedforward), alvo, rampa, chave de direcao do radio, corredor perdido
 ########################################
 def _filtra_referencia(car, vdes_bruto):
 	# devolve a referencia filtrada e a derivada dela
@@ -394,13 +343,134 @@ def _zera_lei():
 	for chave in ('derro', 'erro_ant', 'dvdes_ant'):
 		_estado.pop(chave, None)
 
-def _c_filtrada(car):
-	# meia curvatura c [1/m, + = curva a esquerda] da fita prevista, filtrada (TAU_CURVATURA): a medida pula entre quadros. Serve ao limite de velocidade e ao feedforward
-	c = _estado['fita'][2] if 'fita' in _estado else 0.0
-	dt = max(car.t - _estado.get('t_curv', car.t), 0.0)
-	_estado['t_curv'] = car.t
-	_estado['c_filt'] = _estado.get('c_filt', c) + dt / (TAU_CURVATURA + dt) * (c - _estado.get('c_filt', c))
-	return _estado['c_filt']
+def _th_graus(car):
+	# acelerador do servos.py em graus (u integrado, 0 a ~18); 9,46 graus/s por unidade de u
+	return float(np.rad2deg(car.atuador.th_pwm))
+
+def _resincroniza_lei(vdes):
+	# pausa curta: os filtros ficam na referencia, nao em 0 (o _zera_lei da retomada dava dvdes/dt = 0,6/TAU_VDES -> u = +1: v 1,59 na 063116)
+	_vdes_filt.reset(vdes)
+	if 'vdes_ma' in _estado:
+		_estado['vdes_ma'].reset(vdes)
+	for chave in ('derro', 'erro_ant', 'dvdes_ant'):
+		_estado.pop(chave, None)
+
+def _u_th(car, vdes, lim, th, piso):
+	# LEI_PARTIDA = 'th': controle NO ACELERADOR, que o servos.py integra e o car.atuador.th_pwm mede (sem windup: o estado e medido, nao reconstruido).
+	# alvo de acelerador = limiar + (vdes + T_LEAD*dvdes/dt)/G_FF + ajuste lento por erro de velocidade (limitado a +-TRIM_MAX); malha interna u = K_IN*(alvo - th)
+	dt = max(car.dt, 1e-3)
+	vdes_ant = _estado.get('th_vdes_ant', vdes)
+	_estado['th_vdes_ant'] = vdes
+	dvdes_dt = (vdes - vdes_ant) / dt
+	alvo = lim + (vdes + T_LEAD * dvdes_dt) / G_FF if vdes > 0.05 else piso
+	trim = _estado.get('th_trim', 0.0)
+	teto = lim + (vdes + V_FOLGA) / G_NOM
+	alvo_total = float(np.clip(alvo + trim, piso, max(teto, piso)))
+	if vdes > 0.05 and abs(alvo_total - th) < 1.0 and abs(dvdes_dt) < 0.3:   # integra so com a malha interna seguindo (anti-windup)
+		trim = float(np.clip(trim + KI_TH * (_estado["vdes_ma"].value - car.v) * dt, -TRIM_MAX, TRIM_MAX))
+	elif vdes <= 0.05:
+		trim = 0.0
+	_estado['th_trim'] = trim
+	return float(np.clip(K_IN * (alvo_total - th), -1.0, U_SUBIDA))
+
+def _lei_partida(car, v_alvo, pausa):
+	# LEI_PARTIDA: o fim do ciclo de controle. v_alvo = alvo de velocidade SEM o corte da pausa; pausa = o caminho/fuzzy pede parada.
+	# fases: PARADO -> KICK (sobe rapido) -> BUSCA (sobe devagar ate andar; aprende o limiar) -> SUBIDA (acelerador alvo) -> ANDANDO (PD + FF com teto), PRESO
+	p = _estado.setdefault('part', dict(fase='PARADO', lim=TH_ARR_INI, aprendido=False, t_pausa=None, t_fase=car.t, t_rep=None, tentativas=0))
+	th = _th_graus(car)
+	vdes_alvo, frear_duro = v_alvo, False
+	if ADAS_ON:
+		vdes_alvo, frear_duro = _adas(car, v_alvo)
+	if not pausa:
+		p['t_pausa'] = None
+	elif p['t_pausa'] is None:
+		p['t_pausa'] = car.t
+	t_pausa = 0.0 if p['t_pausa'] is None else car.t - p['t_pausa']
+
+	def muda(fase):
+		if p['fase'] != fase:
+			print(f"PARTIDA {p['fase']} -> {fase} (t = {car.t:.1f} s, acelerador {th:.1f} graus, limiar {p['lim']:.1f}{' aprendido' if p['aprendido'] else ''}, v {car.v:.2f})", flush=True)
+			p['fase'], p['t_fase'] = fase, car.t
+
+	if frear_duro or (pausa and t_pausa > T_PARA):   # PARAR de verdade: acelerador a 0, lei zerada, recomeca pela arrancada
+		vdes = _rampa_referencia(car, 0.0)
+		_zera_lei()
+		_estado['th_trim'] = 0.0
+		p['tentativas'] = 0
+		muda('PARADO')
+		car.vref = vdes
+		car.set_u(-1.0)
+		return
+	piso = max(p['lim'] - PISO_MARGEM, 0.0) if p['aprendido'] else 0.0
+	if pausa:
+		_estado['th_trim'] = 0.0   # (th) o ajuste lento nao atravessa a pausa
+		if t_pausa <= T_PAUSA:   # queda curta: o acelerador e a referencia ficam onde estao
+			_estado['t_vdes'] = car.t
+			car.vref = _estado.get('vdes', 0.0)
+			car.set_u(0.0)
+			return
+		vdes = _rampa_referencia(car, 0.0)   # pausa longa: a referencia desce e o acelerador so ate o piso (la o carro nao tem empuxo, mas a retomada e rapida)
+		_resincroniza_lei(vdes)
+		car.vref = vdes
+		car.set_u(-1.0 if th > piso else 0.0)
+		return
+
+	vdes = _rampa_referencia(car, vdes_alvo)
+	car.vref = vdes
+	u_pi = controlador_longitudinal(car, vdes)   # roda sempre: os filtros nao ficam velhos
+	v, lim = car.v, p['lim']
+	if p['fase'] == 'ANDANDO':
+		if v >= V_REPOUSO:
+			p['t_rep'] = None
+		elif p['t_rep'] is None:
+			p['t_rep'] = car.t
+		elif car.t - p['t_rep'] > T_REPOUSO:
+			p['t_rep'] = None
+			muda('PARADO')
+	if p['fase'] == 'PARADO':
+		if vdes > 0.05:
+			muda('KICK')
+		else:
+			car.set_u(-1.0 if th > piso else 0.0)   # sem pedido de velocidade: nao sobe
+			return
+	if p['fase'] == 'KICK':
+		if v >= V_MOVE:   # ja andando (empurrado, ou pausa curta com o carro rolando)
+			muda('SUBIDA' if p['aprendido'] and LEI_PARTIDA != 'th' else 'ANDANDO')
+		elif th < max(lim + MARGEM_REARR if p['aprendido'] else lim - ZONA_LENTA, 0.0):
+			car.set_u(U_ARR)
+			return
+		else:
+			muda('BUSCA')
+	if p['fase'] == 'BUSCA':
+		if v >= V_MOVE:   # arrancou: o limiar e onde o acelerador estava T_ATRASO_DET antes
+			p['lim'] = float(np.clip(th - np.rad2deg(0.4 * 0.08 * 5.16) * U_BUSCA * T_ATRASO_DET, 2.0, TH_ARR_MAX))
+			p['aprendido'] = True
+			muda('SUBIDA' if LEI_PARTIDA != 'th' else 'ANDANDO')
+		elif th >= TH_ARR_MAX:
+			p['tentativas'] += 1
+			print(f"PARTIDA: o carro NAO arrancou ate {th:.1f} graus (tentativa {p['tentativas']}/{N_TENTATIVAS}): preso, sem tracao ou ESC? sonar livre?", flush=True)
+			muda('PRESO')
+		else:
+			car.set_u(U_BUSCA)
+			return
+	if p['fase'] == 'PRESO':
+		if p['tentativas'] < N_TENTATIVAS and car.t - p['t_fase'] > T_PRESO:
+			muda('PARADO')
+		car.set_u(-1.0)
+		return
+	lim = p['lim']
+	if LEI_PARTIDA == 'th':
+		car.set_u(_u_th(car, vdes, lim, th, piso))
+		return
+	if p['fase'] == 'SUBIDA':
+		if v >= FRACAO_SUBIDA * vdes or car.t - p['t_fase'] > T_SUBIDA:
+			muda('ANDANDO')
+		else:
+			u_th = float(np.clip(K_TH * (lim + vdes / G_FF - th), 0.0, U_SUBIDA))
+			u_pi = max(u_pi, u_th)
+	if th >= lim + (vdes + V_FOLGA) / G_NOM:   # teto do acelerador: sem windup (carro preso ou segurado)
+		u_pi = min(u_pi, 0.0)
+	car.set_u(u_pi)
 
 def _kappa_frente_sinal(car):
 	# curvatura [1/m, + = esquerda] a frente dos cones (_curva_a_frente), filtrada com TAU_CURVATURA como a da fita. Uma vez por ciclo (o dt e do relogio)
@@ -416,8 +486,8 @@ def _kappa_frente(car):
 	return abs(_kappa_frente_sinal(car))
 
 def _curvatura_frente(car):
-	# curvatura [1/m, + = esquerda] para o feedforward e a antecipacao: com cones a do ajuste separado (a do Stanley e puxada para 0), com fita a medida
-	return _kappa_frente_sinal(car) if GUIA == 'cones' else 2.0 * _c_filtrada(car)
+	# curvatura [1/m, + = esquerda] para o feedforward e a antecipacao: a do ajuste separado dos cones (a do Stanley e puxada para 0)
+	return _kappa_frente_sinal(car)
 
 def ff_curvatura(car):
 	# esterco [rad, + = esquerda] que a curva pede em regime (bicicleta: atan(L*kappa)) dividido pelo ganho real do esterco (o carro faz ~70% do comandado). Zona morta em FF_KAPPA_MIN:
@@ -434,10 +504,7 @@ def _alvo_velocidade(car):
 	fracao_esterco = min(abs(getattr(car, 'st', 0.0)) / BATENTE, 1.0)
 	v_alvo = V_REF - queda_max * fracao_esterco
 	if VEL_POR_CURVATURA and not _novo():   # (no metodo novo o limite de curva vem do caminho: Leitura.v_max) a curvatura MEDIDA a frente avisa antes do esterco (que chega ~0,5 s depois): v^2 * kappa <= A_LAT_CURVA, com piso em V_CURVA
-		kappa = _kappa_frente(car) if GUIA == 'cones' else abs(2.0 * _c_filtrada(car))   # c e a meia curvatura no eixo (y'' = 2c); a diferenca da curvatura de verdade pela inclinacao psi (< 3% ate 15 graus) fica de fora
-		v_alvo = min(v_alvo, max(np.sqrt(A_LAT_CURVA / max(kappa, 1e-3)), V_CURVA))
-	if _estado.get('buscas', 0) > 0:   # acabou de perder a fita: devagar ate andar D_PROGRESSO nela
-		v_alvo = min(v_alvo, V_RETOMADA)
+		v_alvo = min(v_alvo, max(np.sqrt(A_LAT_CURVA / max(_kappa_frente(car), 1e-3)), V_CURVA))
 	return v_alvo
 
 def _rampa_referencia(car, v_alvo):
@@ -466,11 +533,11 @@ def _avisa_modo_direcao(car):
 		      f"{'. Carro PARADO ate a chave ir para AUTO' if EXIGE_DIRECAO_AUTO else ''} (t = {car.t:.1f} s)", flush=True)
 
 def _t_medida_valida():
-	# instante do quadro da ultima medida que valeu: com o filtro, a ultima que passou no portao (a ultima candidata pode ter sido ignorada)
-	t = _estado.get('t_aceita', 0.0) if FILTRO_EKF else _estado['linha'][0]
+	# instante do quadro da ultima medida que valeu
+	t = _estado['linha'][0]
 	# com o mapa a medida e carimbada MAPA_ATRASO_CAMERA antes (instante da captura, para a previsao). "Ha quanto tempo sem medida" conta do carimbo do quadro:
 	# sem esta soma o fuzzy via toda medida 0,2 s mais velha (fator mediano 0,72, carro 35% mais lento; analise/sim_curva_mapa.py)
-	return t + (MAPA_ATRASO_CAMERA if (MAPA_CONES and GUIA == 'cones') else 0.0)
+	return t + (MAPA_ATRASO_CAMERA if MAPA_CONES else 0.0)
 
 def _fita_perdida(car):
 	longe_sem_fita = _estado.get('sem_fita', 0.0) > D_SEM_FITA
@@ -503,15 +570,14 @@ def fator_confianca(sigma_e, nis, n_rel, t_sem, n_rej):
 	return sum(w * y for w, y in regras) / soma if soma > 1e-9 else 0.0
 
 def _fator_supervisor(car):
-	P = _estado.get('P')
-	sigma_e = float(np.sqrt(P[0, 0])) if (FILTRO_EKF and P is not None) else 0.0
-	return fator_confianca(sigma_e, _estado.get('nis', 0.0), _estado.get('n_rel', 1.0), car.t - _t_medida_valida(), _estado.get('n_rej', 0))
+	# sem o EKF (removido em 01/12) o desvio, a inovacao e as medidas ignoradas entram como 0: so contam os pontos vistos e o tempo sem medida
+	return fator_confianca(0.0, 0.0, _estado.get('n_rel', 1.0), car.t - _t_medida_valida(), 0)
 
 ########################################
-# CODIGO [CONTROLE] control_func: o ciclo de controle; chama [VELOCIDADE], [FUZZY], [ADAS], [BUSCA]
+# CODIGO [CONTROLE] control_func: o ciclo de controle; chama [VELOCIDADE], [FUZZY], [ADAS]
 ########################################
 def control_func(car):
-	if MEDE_GUINADA or (EXIGE_DIRECAO_AUTO and not _direcao_em_auto(car)):   # calibrando a camera, ou o car.set_steer esta obedecendo ao radio: nao anda
+	if EXIGE_DIRECAO_AUTO and not _direcao_em_auto(car):   # o car.set_steer esta obedecendo ao radio: nao anda
 		_zera_lei()
 		_estado['vdes'], _estado['t_vdes'] = 0.0, car.t   # a rampa recomeca do zero quando a chave voltar para AUTO
 		car.vref = 0.0
@@ -520,24 +586,21 @@ def control_func(car):
 	if _novo():
 		_controle_novo(car)
 		return
-	_atualiza_busca(car)
-	modo = _estado.get('busca')
-	if modo not in (None, 'arco'):
-		_controle_manobra(car, modo)
-		return
-	_registra_trilha(car)
-	v_alvo = V_BUSCA if modo == 'arco' else _alvo_velocidade(car)
-	fuzzy = SUPERVISOR == 'fuzzy' and modo is None   # na busca (arco) o supervisor nitido de sempre
+	v_alvo = _alvo_velocidade(car)
+	fuzzy = SUPERVISOR == 'fuzzy'
 	fator = _fator_supervisor(car) if fuzzy else 1.0
 	_estado['fator'] = fator
-	partida = PARTIDA_LIVRE and modo is None and not _estado.get('partiu')   # 1a partida: o alvo nao cai pelo esterco nem pelo fator (so o freio abaixo de F_PARE)
+	partida = PARTIDA_LIVRE and not _estado.get('partiu')   # 1a partida: o alvo nao cai pelo esterco nem pelo fator (so o freio abaixo de F_PARE)
 	if partida and abs(getattr(car, 'v', 0.0)) >= V_PARTIDA:
 		_estado['partiu'], partida = True, False
+	if LEI_PARTIDA:
+		_lei_partida(car, V_REF if partida else v_alvo * fator, (fator < F_PARE) if fuzzy else _fita_perdida(car))
+		return
 	vdes = _rampa_referencia(car, V_REF if partida else v_alvo * fator)
 	frear = False
 	if ADAS_ON:
 		vdes, frear = _adas(car, vdes)
-	if modo is None and (fator < F_PARE if fuzzy else _fita_perdida(car)):
+	if (fator < F_PARE) if fuzzy else _fita_perdida(car):
 		vdes, frear = 0.0, True
 	if frear:
 		_zera_lei()
@@ -622,60 +685,6 @@ def _adas(car, vdes):
 	return s['v_out'], False
 
 ########################################
-# CODIGO [FITA] cor: pixels amarelos (HSV, filtro relativo, classificador)
-########################################
-def _hsv(img):
-	# matiz, saturacao e valor de uma imagem BGR, na escala do OpenCV
-	arr = img.astype(np.float32)
-	b, g, r = arr[..., 0], arr[..., 1], arr[..., 2]
-	valor = np.maximum(np.maximum(r, g), b)
-	delta = valor - np.minimum(np.minimum(r, g), b)
-	d = np.maximum(delta, 1e-5)
-	matiz_r = (30.0 * (g - b) / d) % 180.0
-	matiz_g = 30.0 * ((b - r) / d + 2.0)
-	matiz_b = 30.0 * ((r - g) / d + 4.0)
-	matiz = np.where(valor == r, matiz_r, np.where(valor == g, matiz_g, matiz_b))
-	saturacao = 255.0 * delta / np.maximum(valor, 1e-5)
-	return matiz, saturacao, valor, delta
-
-def _sem_pixels_isolados(m):
-	# exige vizinho amarelo na horizontal e na vertical
-	limpa = m.copy()
-	limpa[:, 1:-1] &= m[:, :-2] | m[:, 2:]
-	limpa[1:-1, :] &= m[:-2, :] | m[2:, :]
-	return limpa
-
-def _amarelo_acima_do_chao(img):
-	# o reflexo soma branco aos 3 canais: a saturacao despenca, mas min(R,G) - B continua acima do chao
-	arr = img.astype(np.float32)
-	b, g, r = arr[..., 0], arr[..., 1], arr[..., 2]
-	amarelidade = np.minimum(r, g) - b
-	return amarelidade - np.median(amarelidade, axis=1, keepdims=True)
-
-def _mascara_classificador(img):
-	# so os pixels que passam num filtro frouxo vao ao classificador (tipicamente poucos %): a conta e um produto de 6 numeros por pixel
-	relativo = _amarelo_acima_do_chao(img)
-	vv, uu = np.nonzero((relativo >= CLF_REL_PREFILTRO) & (img.max(axis=2) >= V_MIN))
-	mascara = np.zeros(relativo.shape, bool)
-	if len(vv):
-		px = img[vv, uu].astype(np.float32)
-		matiz, saturacao, valor, _ = _hsv(px)
-		x = np.column_stack([relativo[vv, uu], np.minimum(px[:, 2], px[:, 1]) - px[:, 0], px[:, 2] - px[:, 1], saturacao, valor, matiz])
-		logit = ((x - CLF_MU) / CLF_SD) @ CLF_W + CLF_B
-		mascara[vv, uu] = logit >= np.log(CLF_P_MIN / (1.0 - CLF_P_MIN))
-	return _sem_pixels_isolados(mascara)
-
-def mascara_amarela(img):
-	if CLASSIFICADOR_COR:
-		return _mascara_classificador(img)
-	matiz, saturacao, valor, delta = _hsv(img)
-	if FILTRO_RELATIVO:
-		amarelo = (_amarelo_acima_do_chao(img) >= AMARELO_REL_MIN) & (matiz >= H_MIN) & (matiz <= H_MAX_REL) & (valor >= V_MIN)
-	else:
-		amarelo = (delta > 0) & (matiz >= H_MIN) & (matiz <= H_MAX) & (saturacao >= S_MIN) & (valor >= V_MIN)
-	return _sem_pixels_isolados(amarelo)
-
-########################################
 # CODIGO [CAMERA] camera -> chao (homografia pinhole)
 ########################################
 def homografia(pixels, chao):
@@ -716,23 +725,10 @@ def no_chao(u, v):
 	return float(x[0] / z[0]), float(y[0] / z[0])
 
 ########################################
-# CODIGO [FITA] ajuste. A fita e um arco de circulo (reta = curvatura 0), escrito como
+# CODIGO [CONES], arco de circulo. O corredor e um arco de circulo (reta = curvatura 0), escrito como
 #   y = s + p*x + k*(x^2 + y^2)      circ = (s, p, k)
 # E linear em (s, p, k): minimos quadrados direto, sem singularidade na reta (k = 0).
 ########################################
-def _ransac(x, y, tentativas=60):
-	# reta com mais pixels perto: acha a fita do zero mesmo com outras coisas amarelas no chao
-	rng = np.random.default_rng(0)
-	melhor, n_melhor = None, 0
-	for i, j in rng.integers(len(x), size=(tentativas, 2)):
-		if abs(x[j] - x[i]) < 0.05:
-			continue
-		inclinacao = (y[j] - y[i]) / (x[j] - x[i])
-		n = np.count_nonzero(np.abs(y - y[i] - inclinacao * (x - x[i])) < JANELA_FINA)
-		if n > n_melhor:
-			melhor, n_melhor = (y[i] - inclinacao * x[i], inclinacao, 0.0), n
-	return melhor
-
 def _circulo(e, psi, c):
 	# (s, p, k) do circulo que passa em (0, e) com inclinacao tan(psi) e y''/2 = c
 	t = np.tan(psi)
@@ -756,99 +752,10 @@ def _distancia(circ, x, y):
 	grad_F = np.hypot(p + 2.0 * k * x, 2.0 * k * y - 1.0)
 	return np.abs(F) / grad_F
 
-def _ajusta_curvatura_fixa(xs, ys, k):
-	# trecho curto nao determina a curvatura: fica k, ajusta so posicao e inclinacao
-	p, s = np.polyfit(xs, ys - k * (xs * xs + ys * ys), 1)
-	return s, p, k
-
-def _trecho_determina_arco(xs):
-	# trecho longo e espalhado (nao 2 montinhos)
-	return np.ptp(xs) > TRECHO_CURVA and len(np.unique(np.round(xs, 1))) >= 4
-
-def _ajusta_arco(xs, ys):
-	# (s, p, k) livres, ou None se os pixels nao os determinam
-	A = np.column_stack([np.ones_like(xs), xs, xs * xs + ys * ys])
-	arco, _, posto, _ = np.linalg.lstsq(A, ys, rcond=None)
-	return tuple(arco) if posto == 3 else None
-
-def _refina_circulo(circ, x, y):
-	# duas passadas: pixels perto da curva atual -> novo ajuste. Devolve (circ, perto) ou None
-	for janela in (JANELA_FITA, JANELA_FINA):
-		perto = _distancia(circ, x, y) < janela
-		if np.count_nonzero(perto) < MIN_PIXELS:
-			return None
-		xs, ys = x[perto], y[perto]
-		circ = _ajusta_curvatura_fixa(xs, ys, circ[2])
-		if _trecho_determina_arco(xs):
-			circ = _ajusta_arco(xs, ys) or circ
-	return circ, perto
-
-def _tira_paredes(mascara, topo):
-	# o chao nunca sobe acima do horizonte; uma mancha que sobe (porta, perna, tenis amarrado na perna...) e vertical: tira a mancha inteira,
-	# inclusive a base que cai abaixo do horizonte e que a homografia espalharia como se fosse uma linha no chao. Rotula em meia resolucao
-	pequena = _erosao(_dilatacao(mascara[::2, ::2], 3, 3), 3, 3)   # fecha: junta os pedacos da mesma mancha
-	rotulos, objetos = _rotula(pequena, oito=True)
-	n = len(objetos)
-	limite = (int(LINHA_HORIZONTE) - PAREDE_MARGEM - topo) // 2
-	if n == 0 or limite <= 0:
-		return mascara
-	parede = np.isin(rotulos, np.unique(rotulos[:limite][rotulos[:limite] > 0]))
-	return mascara & ~np.kron(parede, np.ones((2, 2), bool))[:mascara.shape[0], :mascara.shape[1]]
-
-def _pixels_amarelos(img):
-	# (colunas, linhas) dos pixels amarelos na FAIXA_VISAO, no maximo ~MAX_PIXELS
-	altura = img.shape[0]
-	linha_ini = int(altura * FAIXA_VISAO[0])
-	linha_fim = int(altura * FAIXA_VISAO[1])
-	topo = min(max(int(LINHA_HORIZONTE) - PAREDE_ALCANCE, 0), linha_ini) if PAREDE_ON else linha_ini   # olha acima do horizonte so para achar paredes
-	mascara = mascara_amarela(img[topo:linha_fim])
-	if PAREDE_ON:
-		mascara = _tira_paredes(mascara, topo)
-	vv, uu = np.nonzero(mascara[linha_ini - topo:])
-	if len(uu) > MAX_PIXELS:
-		passo = len(uu) // MAX_PIXELS + 1
-		vv, uu = vv[::passo], uu[::passo]
-	return uu, vv + linha_ini
-
-def mede_fita(img, prevista):
-	# (e, psi_e, c) da fita no eixo dianteiro, ou None. Usa todo pixel amarelo do chao: na fita picotada basta algum pedaco.
-	# prevista = (e, psi_e, c) esperado agora (so contam pixels perto dele) ou None (acha do zero).
-	uu, vv = _pixels_amarelos(img)
-	if len(uu) < MIN_PIXELS:
-		return None
-	x, y = no_chao(uu, vv)
-	no_alcance = (x > 0.0) & (x < X_MAX_VISAO)
-	x, y, uu, vv = x[no_alcance], y[no_alcance], uu[no_alcance], vv[no_alcance]
-	_estado['desenho'] = (uu, vv, None, None)
-	if len(x) < MIN_PIXELS:
-		return None
-	circ = _ransac(x, y) if prevista is None else _circulo(*prevista)
-	if circ is None:
-		return None
-	if _estado.get('busca') is not None and prevista is None:
-		circ = (circ[0], circ[1], _estado['fita'][2])   # reencontrando na curva: parte da curvatura conhecida, a reta do RANSAC erra psi_e
-	ajuste = _refina_circulo(circ, x, y)
-	if ajuste is None:
-		return None
-	circ, perto = ajuste
-	_estado['desenho'] = (uu, vv, perto, circ)
-	if RMS_MAX_FITA > 0 and np.sqrt(np.mean(_distancia(circ, x[perto], y[perto]) ** 2)) > RMS_MAX_FITA:
-		return None   # pixels largos demais em torno da curva: nao e fita
-	e, psi, c = _no_eixo(*circ)
-	return float(e), float(psi), float(np.clip(c, -C_MAX, C_MAX))
-
-def _medida_confiavel():
-	# durante a busca so aceita trecho longo com muitos pixels
-	uu, vv, perto, _ = _estado['desenho']
-	if np.count_nonzero(perto) < MIN_PIXELS_BUSCA:
-		return False
-	x, _ = no_chao(uu[perto], vv[perto])
-	return np.ptp(x) >= TRECHO_BUSCA
-
 ########################################
 # CODIGO [CONES] corredor de cones. Cada cone vira um ponto no chao pelo pe da caixa (no_chao); as duas fileiras sao arcos paralelos
 #   y = s_lado + p*x + k*(x^2 + y^2)     (mesmos p e k, s diferente: linear em s_esq, s_dir, p, k)
-# e o corredor e o arco do meio: sai o mesmo (e, psi_e, c) da fita, e o resto da lei (previsao, Stanley, freio) nao muda.
+# e o corredor e o arco do meio: sai (e, psi_e, c), que alimenta a previsao, o Stanley e o freio.
 ########################################
 
 def _f_lab(t):
@@ -1106,7 +1013,7 @@ def _curva_a_frente(x, y, verde):
 		_estado['k_frente'] = float(np.clip(2.0 * ajuste[3], -2.0 * C_MAX, 2.0 * C_MAX))   # com sinal: + = curva a esquerda
 
 def mede_cones(img, prevista):
-	# (e, psi_e, c) do CENTRO do corredor no eixo dianteiro, ou None (mesmo contrato do mede_fita)
+	# (e, psi_e, c) do CENTRO do corredor no eixo dianteiro, ou None
 	cones = detecta_cones(img)
 	_estado['desenho_cones'] = (cones, None)
 	x, y, verde = _cones_no_chao(cones)
@@ -1129,17 +1036,12 @@ def _corredor_dos_cones(x, y, verde, prevista, cones):
 	return float(e), float(psi), float(np.clip(c, -C_MAX, C_MAX))
 
 def mede_guia(img, prevista, t_quadro=None):
-	if GUIA == 'cones':
-		return mede_cones_mapa(img, prevista, t_quadro) if MAPA_CONES and t_quadro is not None else mede_cones(img, prevista)
-	return mede_fita(img, prevista)
+	return mede_cones_mapa(img, prevista, t_quadro) if MAPA_CONES and t_quadro is not None else mede_cones(img, prevista)
 
 def _pontos_relativos():
-	# 0..1: pixels de fita (ou cones) que a ultima medida usou, em relacao a "muitos" (para o supervisor fuzzy)
-	if GUIA == 'cones':
-		n = _estado['n_mapa'] if MAPA_CONES and 'n_mapa' in _estado else len(_estado['desenho_cones'][0])
-		return min(n / PTS_REF_CONES, 1.0)
-	perto = _estado['desenho'][2]
-	return 0.0 if perto is None else min(np.count_nonzero(perto) / PTS_REF_FITA, 1.0)
+	# 0..1: cones que a ultima medida usou, em relacao a "muitos" (para o supervisor fuzzy)
+	n = _estado['n_mapa'] if MAPA_CONES and 'n_mapa' in _estado else len(_estado['desenho_cones'][0])
+	return min(n / PTS_REF_CONES, 1.0)
 
 ########################################
 # CODIGO [MAPA] pose e mapa local de cones. O cone e fixo no mundo: guardado no referencial do odometro, continua valendo quando sai do campo
@@ -1271,108 +1173,38 @@ def mede_cones_mapa(img, prevista, t_quadro):
 	return None
 
 ########################################
-# CODIGO [HORIZONTE] onde o chao some na imagem. Duas retas paralelas no chao se cruzam na linha do horizonte, e uma faixa de largura fixa
-# tem largura em pixels = k*(linha - horizonte). Os dois resultados nao dependem de onde o carro esta nem de para onde aponta.
+# CODIGO [QUADRO] um quadro da camera -> medida do corredor (a thread de visao chama processa_quadro)
 ########################################
-def _horizonte_dos_cones(cones):
-	# linha onde as duas fileiras (uma reta u = a + b*v por cor) se cruzam, ou None
-	por = {}
-	for c in cones:
-		por.setdefault(c['cor'], []).append((c['v_pe'], c['u']))
-	fileiras = [np.array(p, float) for p in por.values() if len(p) >= 3 and np.ptp([q[0] for q in p]) >= 40]
-	if len(fileiras) < 2:
-		return None
-	(b1, a1), (b2, a2) = (np.polyfit(f[:, 0], f[:, 1], 1) for f in fileiras[:2])
-	return (a2 - a1) / (b1 - b2) if abs(b1 - b2) >= 0.3 else None
-
-def _horizonte_da_fita(img):
-	# acumula (linha, largura a meia altura da fita) e devolve a linha em que a reta largura x linha chega a zero, ou None
-	uu, vv, perto, _ = _estado['desenho']
-	if perto is None:
-		return None
-	uu, vv = uu[perto], vv[perto]
-	ini = int(img.shape[0] * FAIXA_VISAO[0])
-	amarelo = _amarelo_acima_do_chao(img[ini:int(img.shape[0] * FAIXA_VISAO[1])])
-	pontos = _estado.setdefault('h_pontos', [])
-	for linha in range(int(vv.min()), int(vv.max()) + 1, 6):
-		colunas = uu[vv == linha]
-		if len(colunas) == 0:
-			continue
-		u0 = int(np.median(colunas))
-		a, b = max(u0 - 25, 0), min(u0 + 25, img.shape[1] - 1)
-		perfil = amarelo[linha - ini, a:b]
-		if len(perfil) < 12 or perfil.max() < 14:
-			continue
-		j = int(np.argmax(perfil))
-		acima = perfil > perfil[j] / 2
-		esq = dir = j
-		while esq > 0 and acima[esq - 1]:
-			esq -= 1
-		while dir < len(acima) - 1 and acima[dir + 1]:
-			dir += 1
-		pontos.append((linha, dir - esq + 1))
-	del pontos[:-600]
-	if len(pontos) < 150:
-		return None
-	p = np.array(pontos, float)
-	i = np.random.default_rng(0).integers(len(p), size=(1500, 2))
-	ok = np.abs(p[i[:, 0], 0] - p[i[:, 1], 0]) > 40
-	if ok.sum() < 100:
-		return None
-	incl = np.median((p[i[ok, 1], 1] - p[i[ok, 0], 1]) / (p[i[ok, 1], 0] - p[i[ok, 0], 0]))
-	return -np.median(p[:, 1] - incl * p[:, 0]) / incl if 0.03 < incl < 0.15 else None   # fita de ~2 cm a 25 cm de altura: ~0,08
-
-def _aprende_horizonte(img, medida):
-	global LINHA_HORIZONTE, H_CHAO, CONE_LINHAS
-	if GUIA == 'cones':
-		h = _horizonte_dos_cones(_estado['desenho_cones'][0])
-	elif medida is not None and _estado.get('n_linha', 0) % 5 == 0:
-		h = _horizonte_da_fita(img)
-	else:
-		h = None
-	estimativas = _estado.setdefault('h_est', [])
-	if h is not None and H_FAIXA[0] < h < H_FAIXA[1]:
-		estimativas.append(float(h))
-		del estimativas[:-H_JANELA]
-	if len(estimativas) >= H_MIN_AMOSTRAS and abs(np.median(estimativas) - LINHA_HORIZONTE) >= H_TROCA:
-		LINHA_HORIZONTE = float(np.median(estimativas))
-		H_CHAO = homografia_pinhole()
-		CONE_LINHAS = (int(min(LINHA_HORIZONTE, 300)), CONE_LINHAS[1])
-
-def mede_guinada_quadro(img, t_quadro):
-	# MEDE_GUINADA: carro parado e paralelo a fita, entao o angulo dela no referencial do carro e zero. Lida com a camera suposta reta
-	# (H_CHAO com guinada 0, trocado em corrida), a fita aparece com psi_e = -guinada: camera virada para a esquerda ve a fita apontando para a direita
-	medida = mede_fita(img, None)
-	if medida is not None:
-		h = _horizonte_da_fita(img)
-		_estado.setdefault('guinada', []).append((t_quadro, -np.degrees(medida[1]), medida[0], np.nan if h is None else h))
-
 def processa_quadro(img, t_quadro):
-	# mede a fita (ou o corredor) perto da prevista (ou do zero, se faz tempo que nao ve) e guarda em _estado['linha']
+	# mede o corredor perto da prevista (ou do zero, se faz tempo que nao ve) e guarda em _estado['linha']
 	if _novo():
 		return _quadro_novo(img, t_quadro)
 	_estado['t_img'] = t_quadro   # so para o painel BEV: o mapa tem de ser desenhado na pose em que o quadro foi captado, nao na de agora
-	buscando = _estado.get('busca') is not None
-	recente = not buscando and _estado.get('visto') and _estado.get('sem_fita', 0.0) < D_SEM_FITA
+	recente = _estado.get('visto') and _estado.get('sem_fita', 0.0) < D_SEM_FITA
 	medida = mede_guia(img, _estado.get('fita') if recente else None, t_quadro)
-	if HORIZONTE_AUTO:
-		_aprende_horizonte(img, medida)
-	if medida is not None and abs(medida[0]) > (E_MAX_CONES if GUIA == 'cones' else E_MAX_FITA):   # o RANSAC achou outra coisa amarela / corredor longe demais
-		medida = None
-	if medida is not None and buscando and not _medida_confiavel():
+	if medida is not None and abs(medida[0]) > E_MAX_CONES:   # corredor longe demais
 		medida = None
 	if medida is not None:
-		t_medida = t_quadro - MAPA_ATRASO_CAMERA if (MAPA_CONES and GUIA == 'cones') else t_quadro   # a medida vale para o instante em que o quadro foi captado
+		t_medida = t_quadro - MAPA_ATRASO_CAMERA if MAPA_CONES else t_quadro   # a medida vale para o instante em que o quadro foi captado
 		_estado['linha'], _estado['visto'] = (t_medida, *medida), True
 		_estado['n_linha'] = _estado.get('n_linha', 0) + 1
 		_estado['n_rel'] = _pontos_relativos()
 	return medida
 
 ########################################
-# CODIGO [DIRECAO] Stanley, previsao da fita entre quadros e fusao da medida (com o [EKF] quando a chave esta ligada)
+# CODIGO [DIRECAO] Stanley e previsao do corredor entre quadros
 ########################################
 def stanley(e, psi, v):
 	return psi + np.arctan2(K_STANLEY * e, K_SOFT + max(v, 0.0))
+
+def pure_pursuit(e, psi, v, kappa=0.0):
+	# esterco [rad] que leva o eixo traseiro ao ponto da fita em x = Ld a frente; /G_ESTERCO: o carro faz so G do comandado.
+	# A fita e o arco y = e + x*tan(psi) + kappa*x^2/2 (kappa = curvatura a frente, + = esquerda). Sem o termo da curvatura o alvo e a reta tangente
+	# e cai por DENTRO da curva em kappa*Ld^2/2 (36 cm a R 2 m e Ld 1,2): o carro vira tarde e toca o cone interno (carro real, 01/12)
+	ld = max(PP_LD_MIN, PP_LD0 + PP_KV * max(v, 0.0))
+	y = e + ld * np.tan(psi) + 0.5 * kappa * ld * ld
+	dist = np.hypot(ld, y)
+	return np.arctan(2.0 * L_CARRO * y / (dist * dist)) / G_ESTERCO   # 2*L*sin(alfa)/dist = 2*L*y/dist^2
 
 def _anda_fita(e, psi, c, ds, delta):
 	# a fita vista depois de o carro andar ds com esterco delta (> 0 = esquerda)
@@ -1384,61 +1216,6 @@ def _anda_fita(e, psi, c, ds, delta):
 	giro_carro = ds * tan_delta / L_CARRO                   # o carro gira
 	return e_novo, giro_fita - giro_carro
 
-def _jacobiano(z, ds, delta):
-	# derivada numerica de _anda_fita em (e, psi, c); c nao muda no passo
-	F = np.eye(3)
-	base = np.array(_anda_fita(z[0], z[1], z[2], ds, delta))
-	for i in range(3):
-		w = np.array(z, float)
-		w[i] += 1e-4
-		F[:2, i] = (np.array(_anda_fita(w[0], w[1], w[2], ds, delta)) - base) / 1e-4
-	return F
-
-def _ekf_prediz(z, P, ds, delta):
-	F = _jacobiano(z, ds, delta)
-	e, psi = _anda_fita(z[0], z[1], z[2], ds, delta)
-	return np.array([e, psi, z[2]]), F @ P @ F.T + np.diag(np.square(Q_FILTRO)) * abs(ds)   # o processo so incha andando: parado, a crenca nao muda
-
-def _ekf_atualiza(z, P, zm, R):
-	# (z, P, d2, aceita). H = I (a visao mede os 3). d2 = distancia de Mahalanobis^2 da inovacao; passou de GATE_CHI2: nao entra
-	R = np.diag(np.square(R))
-	S = P + R
-	y = np.asarray(zm, float) - z
-	d2 = float(y @ np.linalg.solve(S, y))
-	if d2 > GATE_CHI2:
-		return z, P, d2, False
-	K = P @ np.linalg.inv(S)
-	I_K = np.eye(3) - K
-	return z + K @ y, I_K @ P @ I_K.T + K @ R @ K.T, d2, True   # forma de Joseph: P continua simetrica e positiva
-
-def _reinicia_filtro(t_quadro, zm, R):
-	_estado.update(fita=tuple(zm), P=np.diag(np.square(R)), t_fita=t_quadro, sem_fita=0.0, t_aceita=t_quadro, n_rej=0, n_coerentes=0, cand=None)
-	_estado['hist'] = deque([(t_quadro, np.array(zm, float), np.diag(np.square(R)))], maxlen=100)
-
-def _funde_medida(car, t_quadro, zm):
-	# a medida e do quadro de t_quadro: funde com o estado DAQUELE instante (guardado em hist) e depois anda ate agora, como antes
-	R = R_CONES if GUIA == 'cones' else R_FITA
-	if not _estado.get('ekf_iniciado'):   # a 1a medida de verdade: reinicia o filtro nela
-		_estado['ekf_iniciado'] = True
-		_reinicia_filtro(t_quadro, zm, R)
-		return
-	snap = next((h for h in reversed(_estado['hist']) if h[0] <= t_quadro), None)
-	t_s, z_s, P_s = snap if snap else (_estado['t_fita'], np.array(_estado['fita'], float), _estado['P'])
-	z, P, d2, aceita = _ekf_atualiza(z_s, P_s, zm, R)
-	_estado['nis'] = 0.8 * _estado.get('nis', 3.0) + 0.2 * min(d2, 30.0)
-	if aceita:
-		_estado.update(fita=tuple(z), P=P, t_fita=t_s, sem_fita=0.0, t_aceita=t_quadro, n_rej=0, n_coerentes=0, cand=None)
-		_estado['hist'] = deque([(t_s, z, P)], maxlen=100)   # o passado antes desta medida era outro
-		return
-	_estado['n_rej'] = _estado.get('n_rej', 0) + 1
-	cand = _estado.get('cand')   # ignoradas que concordam entre si e nao com o filtro: o filtro e que esta errado
-	coerente = cand is not None and abs(zm[0] - cand[0]) < 0.10 and abs(zm[1] - cand[1]) < 0.15
-	_estado['n_coerentes'] = _estado.get('n_coerentes', 0) + 1 if coerente else 0
-	_estado['cand'] = tuple(zm)
-	if _estado['n_coerentes'] >= N_REINICIA:
-		print(f"FILTRO: {N_REINICIA} medidas coerentes ignoradas seguidas; reiniciado nelas (e {zm[0]:+.2f} m, psi {np.degrees(zm[1]):+.0f} graus, t = {car.t:.1f} s)", flush=True)
-		_reinicia_filtro(t_quadro, zm, R)
-
 def _esterco_efetivo(car):
 	# esterco [rad, + = esquerda] que move a previsao entre quadros: o comandado, ou (PROPAGA_COM_GIRO) o que o giroscopio diz que o carro faz: w = v*tan(delta)/L
 	w = getattr(car, 'w_imu', np.nan)
@@ -1448,25 +1225,15 @@ def _esterco_efetivo(car):
 
 def fita_prevista(car):
 	# parte da ultima medida e anda com o carro desde aquele quadro: cobre o atraso da camera e os vaos da fita.
-	# _estado['sem_fita'] = metros andados sem medida nova. Com FILTRO_EKF a medida passa antes pelo portao de inovacao (_funde_medida)
+	# _estado['sem_fita'] = metros andados sem medida nova
 	t_quadro, e, psi, c = _estado['linha']
 	n_linha = _estado.get('n_linha', 0)
-	if FILTRO_EKF and 'P' not in _estado:   # 1a chamada: ainda sem fita (a linha e a de mentira), o estado e (0, 0, 0) com incerteza larga
-		_estado.update(fita=(0.0, 0.0, 0.0), P=np.diag(np.square(P_INICIAL)), t_fita=t_quadro, sem_fita=0.0, t_aceita=t_quadro, n_usada=n_linha, hist=deque(maxlen=100))
-	elif _estado.get('n_usada') != n_linha:   # medida nova (pelo contador: o 1o quadro pode ter o mesmo t)
+	if _estado.get('n_usada') != n_linha:   # medida nova (pelo contador: o 1o quadro pode ter o mesmo t)
 		_estado['n_usada'] = n_linha
-		if FILTRO_EKF:
-			_funde_medida(car, t_quadro, (e, psi, c))
-		else:
-			_estado['t_fita'], _estado['sem_fita'], _estado['fita'] = t_quadro, 0.0, (e, psi, c)
+		_estado['t_fita'], _estado['sem_fita'], _estado['fita'] = t_quadro, 0.0, (e, psi, c)
 	e, psi, c = _estado['fita']
 	ds = max(car.v, 0.0) * (car.t - _estado['t_fita'])
-	if FILTRO_EKF:
-		z, _estado['P'] = _ekf_prediz(np.array([e, psi, c]), _estado['P'], ds, SINAL_DIRECAO * car.st)
-		e, psi, c = z
-		_estado['hist'].append((car.t, z, _estado['P']))
-	else:
-		e, psi = _anda_fita(e, psi, c, ds, _esterco_efetivo(car))
+	e, psi = _anda_fita(e, psi, c, ds, _esterco_efetivo(car))
 	_estado['t_fita'], _estado['fita'], _estado['sem_fita'] = car.t, (e, psi, c), _estado['sem_fita'] + ds
 	return e, psi
 
@@ -1475,23 +1242,19 @@ def direcao(car):
 	if _novo():
 		return _direcao_nova(car)
 	e, psi = fita_prevista(car)
-	modo = _estado.get('busca')
-	if ANTECIPA_DIRECAO > 0 and car.v > 0:   # o Stanley olha onde o carro vai estar quando a roda obedecer: anda a fita ANTECIPA_DIRECAO s com o esterco atual, na curvatura vista a frente
+	if ANTECIPA_DIRECAO > 0 and car.v > 0:   # o Stanley olha onde o carro vai estar quando a roda obedecer: anda o corredor ANTECIPA_DIRECAO s com o esterco atual, na curvatura vista a frente
 		e, psi = _anda_fita(e, psi, _curvatura_frente(car) / 2.0, car.v * ANTECIPA_DIRECAO, _esterco_efetivo(car))
-	if modo is None:
-		return SINAL_DIRECAO * (stanley(e, psi, car.v) + ff_curvatura(car))
-	if modo == 'arco':
-		return SINAL_DIRECAO * _estado['lado_busca'] * BATENTE
-	if modo == 're':
-		return _esterco_re(car)
-	return car.st   # parado, trocando de marcha: rodas onde estao
+	if CONTROLADOR == 'pp':
+		kappa = _curvatura_frente(car)
+		return SINAL_DIRECAO * float(np.clip(pure_pursuit(e, psi, car.v, kappa if np.isfinite(kappa) else 0.0), -BATENTE, BATENTE))
+	return SINAL_DIRECAO * (stanley(e, psi, car.v) + ff_curvatura(car))
 
 ########################################
-# CODIGO [CAMINHO] metodo novo (CAMINHO = 'novo', so com GUIA = 'cones'): fileiras de cones, fva_car/caminho.py. A visao publica um Resultado em
+# CODIGO [CAMINHO] metodo novo (CAMINHO = 'novo'): fileiras de cones, fva_car/caminho.py. A visao publica um Resultado em
 # _estado['caminho']; o controle le uma referencia por ciclo. Freia com caminho velho ou ausente, erro, sem giroscopio ou depois de buraco no odometro
 ########################################
 def _novo():
-	return CAMINHO == 'novo' and GUIA == 'cones'
+	return CAMINHO == 'novo'
 
 def _metodo_novo():
 	# (modulo, Planejador, Condutor), criados no 1o uso e de novo quando o _estado e limpo. O import fica aqui: com 'atual' um fva_car antigo no carro nao derruba o programa
@@ -1582,9 +1345,18 @@ def _controle_novo(car):
 	# o control_func do metodo novo: sem busca e sem supervisor; a Leitura limita a velocidade (v_max 0 = freia). O ADAS e o mesmo
 	lei = _estado.get('lei')
 	v_max = lei.v_max if lei is not None and lei.v_max > 0.0 else 0.0   # nan tambem cai em 0
+	if v_max > 0.0:
+		_estado['t_caminho_ok'] = car.t
+	elif T_SEM_CAMINHO and not ADAS_ON and not LEI_PARTIDA and car.t - _estado.get('t_caminho_ok', -1e9) <= T_SEM_CAMINHO:
+		car.set_u(0.0)   # queda curta do caminho: o acelerador fica onde esta (sem zerar a referencia nem os filtros)
+		return
 	partida = PARTIDA_LIVRE and not _estado.get('partiu')
 	if partida and abs(getattr(car, 'v', 0.0)) >= V_PARTIDA:
 		_estado['partiu'], partida = True, False
+	if LEI_PARTIDA:   # v_max = 0 e a pausa (a Leitura pede parada); v_max > 0 so limita o alvo
+		alvo = V_REF if partida else _alvo_velocidade(car)
+		_lei_partida(car, alvo if v_max <= 0.0 else min(alvo, v_max), v_max <= 0.0)
+		return
 	vdes = _rampa_referencia(car, min(V_REF if partida else _alvo_velocidade(car), v_max))
 	frear = False
 	if ADAS_ON:
@@ -1614,140 +1386,8 @@ def _salva_caminho(car):
 	                    **{'P_' + k: np.asarray(v) for k, v in _estado['novo'][1].p.items()})
 
 ########################################
-# CODIGO [BUSCA] fita perdida: maquina de estados
-# None -> arco -> re_parando -> re -> re_saindo -> retomando -> None (fita achada) ou desistiu
-########################################
-
-def _muda_busca(car, modo):
-	_estado['busca'], _estado['t_busca'], _estado['d_busca'] = modo, None, 0.0   # t_busca: marcado no proximo ciclo (trocar de marcha trava o laco)
-	print(f"BUSCA: {modo or 'fita achada'} (t = {car.t:.1f} s)", flush=True)
-
-def _tempo_na_etapa(car):
-	if _estado['t_busca'] is None:
-		_estado['t_busca'] = car.t
-	return car.t - _estado['t_busca']
-
-def _reinicia_lei():
-	# depois de manobrar a velocidade recomeca do zero, sem salto na referencia
-	_zera_lei()
-	_estado['vdes'] = 0.0
-	_estado.pop('t_vdes', None)
-
-def _registra_trilha(car):
-	# caminho recente para a frente, (ds, esterco): a re refaz o mesmo caminho ao contrario
-	if not BUSCA_RE:
-		return
-	ds = max(car.v, 0.0) * car.dt
-	if ds <= 0.0:
-		return
-	trilha = _estado.setdefault('trilha', deque())
-	trilha.append((ds, getattr(car, 'st', 0.0)))
-	_estado['trilha_m'] = _estado.get('trilha_m', 0.0) + ds
-	while _estado['trilha_m'] > D_RE_MAX:
-		_estado['trilha_m'] -= trilha.popleft()[0]
-
-def _esterco_re(car):
-	# anda para tras na trilha: o mesmo esterco, de re, refaz o mesmo arco
-	trilha = _estado.get('trilha')
-	restante = abs(car.v) * car.dt
-	esterco = car.st
-	while trilha and restante > 0.0:
-		ds, esterco = trilha[-1]
-		if ds <= restante:
-			restante -= ds
-			trilha.pop()
-			_estado['trilha_m'] -= ds
-		else:
-			trilha[-1] = (ds - restante, esterco)
-			_estado['trilha_m'] -= restante
-			restante = 0.0
-	return esterco
-
-def _desiste(car):
-	car.bz.beep(1.0)
-	_muda_busca(car, 'desistiu')
-
-def _etapa_re(car):
-	if BUSCA_RE and _estado.get('trilha'):
-		_reinicia_lei()
-		_muda_busca(car, 're_parando')
-	else:
-		_desiste(car)
-
-def _comeca_busca(car):
-	_estado['buscas'] = _estado.get('buscas', 0) + 1
-	if _estado['buscas'] > MAX_BUSCAS:
-		_desiste(car)
-	elif BUSCA_ARCO:
-		e, psi, _ = _estado['fita']
-		_estado['lado_busca'] = 1.0 if stanley(e, psi, V_BUSCA) >= 0.0 else -1.0
-		_muda_busca(car, 'arco')
-	else:
-		_etapa_re(car)
-
-def _conta_progresso(car):
-	_estado['d_seguindo'] = _estado.get('d_seguindo', 0.0) + max(car.v, 0.0) * car.dt
-	if _estado['d_seguindo'] >= D_PROGRESSO:
-		_estado['buscas'] = 0
-
-def _atualiza_busca(car):
-	modo = _estado.get('busca')
-	perdida = _fita_perdida(car)
-	if modo is None:
-		if GUIA != 'fita' or not (BUSCA_ARCO or BUSCA_RE):   # a busca (arco e re) foi feita para a fita; com cones so freia
-			return
-		if perdida and _estado.get('visto'):
-			_estado['d_seguindo'] = 0.0
-			_comeca_busca(car)
-		elif not perdida:
-			_conta_progresso(car)
-		return
-	_estado['d_busca'] += abs(car.v) * car.dt
-	tempo = _tempo_na_etapa(car)
-	parado = abs(car.v) < V_PARADO or tempo >= T_PARAR
-	if modo == 'arco':
-		if not perdida:
-			_muda_busca(car, None)
-		elif _estado['d_busca'] >= D_ARCO or tempo >= T_ARCO:
-			_etapa_re(car)
-	elif modo == 're_parando' and parado:
-		car.set_reverse()
-		_reinicia_lei()
-		_muda_busca(car, 're')
-	elif modo == 're':
-		if not perdida or not _estado.get('trilha') or _estado['d_busca'] >= D_RE_MAX or tempo >= T_RE_MAX:
-			_muda_busca(car, 're_saindo')
-	elif modo == 're_saindo' and parado:
-		car.set_forward()
-		_reinicia_lei()
-		_muda_busca(car, 'retomando')
-	elif modo == 'retomando' and tempo >= T_RETOMADA:
-		if perdida:
-			_desiste(car)
-		else:
-			_muda_busca(car, None)
-	elif modo == 'desistiu' and not perdida:
-		_muda_busca(car, None)
-
-def _u_re(car):
-	# o servos.py integra u: P na velocidade vira PI no acelerador. Com o teto, nunca acelera acima de ACELERADOR_RE_MAX
-	u = K_RE * (V_RE - abs(car.v))
-	if abs(car.atuador.th_pwm) >= np.deg2rad(ACELERADOR_RE_MAX):
-		u = min(u, 0.0)
-	return u
-
-def _controle_manobra(car, modo):
-	# re: anda para tras devagar; demais etapas: parado
-	if modo == 're':
-		car.vref = -V_RE
-		car.set_u(_u_re(car))
-	else:
-		car.vref = 0.0
-		car.set_u(-1.0)
-
-########################################
 # CODIGO [VIDEO] o quadro com o que a visao fez, para a aba Camera da GUI
-# vermelho = amarelo ignorado | verde = pixels usados | magenta = fita ajustada | branco = eixo do carro | ciano = FAIXA_VISAO
+# vermelho/verde = cones | magenta = centro do corredor | branco = eixo do carro | ciano = linha do horizonte da visao
 ########################################
 
 def _desenha_pontos(vis, x, y, cor):
@@ -1826,27 +1466,18 @@ def painel_bev(img, car, altura):
 	for x in np.arange(1.0, BEV_ALCANCE, 1.0):   # grade de 1 m e o eixo do carro
 		painel[int((BEV_ALCANCE - x) / BEV_RES)] = (90, 90, 90)
 	painel[:, int(BEV_LARGURA / BEV_RES)] = (90, 90, 90)
-	if GUIA == 'cones':
-		cones, arco = _estado.get('desenho_cones', ([], None))
-		if MAPA_CONES and 'mapa' in _estado and len(_estado['mapa']):
-			pose = _pose_em(_estado.get('t_img', car.t) - MAPA_ATRASO_CAMERA)   # pose da captura: e nela que o chao do painel esta
-			if pose is not None:
-				xm, ym = _mapa_no_carro(_estado['mapa'], pose)
-				for xx, yy, vd in zip(xm, ym, _estado['mapa'][:, 2] > 0.5):
-					_marca_bev(painel, xx, yy, COR_USADO if vd else COR_IGNORADO, r=4, cheio=False)
-		x, y, verde = _cones_no_chao(cones)
-		for xx, yy, vd in zip(x, y, verde):
-			_marca_bev(painel, xx, yy, COR_USADO if vd else COR_IGNORADO, r=2)
-		if arco is not None:
-			_curva_bev(painel, arco, COR_FITA)
-	else:
-		uu, vv, perto, circ = _estado.get('desenho', (np.array([], int), np.array([], int), None, None))
-		if perto is not None and np.any(perto):
-			x, y = no_chao(uu[perto], vv[perto])
-			for xx, yy in zip(x[::3], y[::3]):
-				_marca_bev(painel, xx, yy, COR_USADO, r=1)
-		if circ is not None:
-			_curva_bev(painel, circ, COR_FITA)
+	cones, arco = _estado.get('desenho_cones', ([], None))
+	if MAPA_CONES and 'mapa' in _estado and len(_estado['mapa']):
+		pose = _pose_em(_estado.get('t_img', car.t) - MAPA_ATRASO_CAMERA)   # pose da captura: e nela que o chao do painel esta
+		if pose is not None:
+			xm, ym = _mapa_no_carro(_estado['mapa'], pose)
+			for xx, yy, vd in zip(xm, ym, _estado['mapa'][:, 2] > 0.5):
+				_marca_bev(painel, xx, yy, COR_USADO if vd else COR_IGNORADO, r=4, cheio=False)
+	x, y, verde = _cones_no_chao(cones)
+	for xx, yy, vd in zip(x, y, verde):
+		_marca_bev(painel, xx, yy, COR_USADO if vd else COR_IGNORADO, r=2)
+	if arco is not None:
+		_curva_bev(painel, arco, COR_FITA)
 	if 'fita' in _estado:
 		_curva_bev(painel, _circulo(*_estado['fita']), COR_FAIXA)
 	f = max(altura // painel.shape[0], 1)
@@ -1856,19 +1487,10 @@ def painel_bev(img, car, altura):
 def quadro_visao(img, car):
 	import cv2   # o camera.py ja depende dele; os testes no PC nao
 	vis = img.copy()
-	altura = vis.shape[0]
-	xs = np.arange(0.3, X_MAX_CONES if GUIA == 'cones' else X_MAX_VISAO, 0.05)
+	xs =np.arange(0.3, X_MAX_CONES, 0.05)
 	_desenha_pontos(vis, xs, np.zeros(len(xs)), COR_EIXO)
-	if GUIA == 'cones':
-		vis[[CONE_LINHAS[0]]] = COR_FAIXA
-		_desenha_cones(vis, *_estado.get('desenho_cones', ([], None)), xs)
-	else:
-		vis[[int(altura * FAIXA_VISAO[0]), int(altura * FAIXA_VISAO[1]) - 1]] = COR_FAIXA
-		uu, vv, perto, circ = _estado.get('desenho', (np.array([], int), np.array([], int), None, None))
-		vis[vv, uu] = COR_IGNORADO
-		if circ is not None:
-			vis[vv[perto], uu[perto]] = COR_USADO
-			_desenha_fita(vis, circ, xs)
+	vis[[CONE_LINHAS[0]]] = COR_FAIXA
+	_desenha_cones(vis, *_estado.get('desenho_cones', ([], None)), xs)
 	texto = _texto_video(car)
 	cv2.putText(vis, texto, (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
 	cv2.putText(vis, texto, (8, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
@@ -1917,10 +1539,7 @@ def vision_func(car, stop_event):
 			time.sleep(0.01)
 			continue
 		t_ini = time.monotonic()
-		if MEDE_GUINADA:
-			mede_guinada_quadro(img, t_quadro)
-		else:
-			processa_quadro(img, t_quadro)
+		processa_quadro(img, t_quadro)
 		t_fim = time.monotonic()
 		_estado['proc_ms'], _estado['idade_ms'] = 1e3 * (t_fim - t_ini), 1e3 * (t_fim - getattr(car, 'tinit', 0.0) - t_quadro)
 		_guarda_quadro(img, t_quadro)
@@ -1944,9 +1563,9 @@ def _salva_sonar(car, linhas):
 
 def _salva_lateral(car, linhas):
 	# t [s], t_quadro [s] (t - t_quadro = idade da medida), e_med e psi_e_med (a medida desse quadro),
-	# e e psi_e (a fita prevista agora, que o Stanley usa) [m, rad], st [rad], sem_fita [m], busca (CODIGO_BUSCA),
+	# e e psi_e (o corredor previsto agora, que o Stanley usa) [m, rad], st [rad], sem_fita [m], busca (sempre 0: a busca da fita saiu em 01/12),
 	# dir_auto (1 = chave de DIRECAO em AUTO; 0 = RC: o st desta linha veio do radio), rc_direcao (-1 a 1; -1 fixo = radio sem sinal),
-	# sigma_e [m] (desvio do e no EKF; 0 sem filtro), nis (media da distancia de Mahalanobis^2; 0 sem filtro), n_rej (medidas ignoradas seguidas),
+	# sigma_e, nis, n_rej (sempre 0: o EKF saiu em 01/12; as colunas ficam para os leitores dos logs antigos),
 	# fator (do supervisor fuzzy; 1 no nitido), horizonte (LINHA_HORIZONTE em uso, pixel),
 	# n_mapa (cones do mapa a vista na ultima medida; 0 sem MAPA_CONES), th_giro (rumo integrado do giroscopio, rad),
 	# fonte_mapa (1 = a ultima medida veio do mapa porque o quadro sozinho nao deu corredor),
@@ -1966,32 +1585,13 @@ def _salva_quadros(car):
 		cv2.imwrite(os.path.join(pasta, f'quadro_{t_quadro:07.3f}.png'), img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 	print(f"{len(quadros)} quadros salvos em {pasta}", flush=True)
 
-def _salva_guinada(car):
-	# MEDE_GUINADA: guinada.csv (quadro a quadro) e guinada.txt (o resultado, a mediana dos quadros)
-	linhas = _estado.get('guinada', [])
-	if linhas:
-		d = np.array(linhas, float)
-		np.savetxt(os.path.join(car.logfile, 'guinada.csv'), d, delimiter=',', header='t_quadro,guinada_graus,e_fita,horizonte', comments='', fmt='%.4f')
-		metade = len(d) // 2   # o carro mexido no meio da medida aparece como diferenca entre as metades (26/11: 2,0 -> 5,8 graus numa corrida)
-		texto = (f"GUINADA_CAMERA = {np.median(d[:, 1]):+.1f} graus (dispersao entre quadros {np.std(d[:, 1]):.1f}, {len(d)} quadros com fita; "
-		         f"fita a {100 * np.median(d[:, 2]):+.0f} cm do eixo; 1a metade {np.median(d[:metade, 1]):+.1f}, 2a {np.median(d[metade:, 1]):+.1f}: se diferem > 0,5, alguem mexeu)\n"
-		         # ponytail: o horizonte pela largura da fita pulou de 75 a 220 com o carro parado (26/11): fica so no csv, nao serve para copiar
-		         + "Erro de paralelismo do carro entra direto: 3 mm de diferenca entre as rodas = 0,5 grau. Meca duas vezes, tirando e recolocando o carro.\n")
-	else:
-		texto = "MEDE_GUINADA: nenhum quadro achou a fita. Confira se ela esta no campo da camera e bem iluminada.\n"
-	with open(os.path.join(car.logfile, 'guinada.txt'), 'w') as f:
-		f.write(texto)
-	print(texto, end='', flush=True)
-
 def _registra_ciclo(car, dist, valid, sonar_log, lateral_log):
 	sonar_log.append((car.t, dist, int(valid), np.nan, _estado.get('adas_cod', 0)))
 	t_quadro, e_med, psi_med, _ = _estado['linha']
 	e, psi, _ = _estado['fita']
-	P = _estado.get('P')
-	lateral_log.append((car.t, t_quadro, e_med, psi_med, e, psi, car.st, _estado['sem_fita'], CODIGO_BUSCA[_estado.get('busca')],
+	lateral_log.append((car.t, t_quadro, e_med, psi_med, e, psi, car.st, _estado['sem_fita'], 0,
 	                    int(_direcao_em_auto(car)), getattr(car, 'rc_direcao', 0.0),
-	                    float(np.sqrt(P[0, 0])) if (FILTRO_EKF and P is not None) else 0.0, _estado.get('nis', 0.0) if FILTRO_EKF else 0.0,
-	                    _estado.get('n_rej', 0), _estado.get('fator', 1.0), LINHA_HORIZONTE,
+	                    0.0, 0.0, 0, _estado.get('fator', 1.0), LINHA_HORIZONTE,
 	                    _estado.get('n_mapa', 0) if MAPA_CONES else 0, _estado.get('pose', {}).get('th', 0.0), _estado.get('fonte_mapa', 0),
 	                    _estado.get('proc_ms', np.nan), _estado.get('idade_ms', np.nan)))
 
@@ -2018,15 +1618,13 @@ def _envia_telemetria(car):
 # CODIGO [CORRIDA] laco de controle e partida
 ########################################
 def _imprime_configuracao():
-	print(f"GUIA {GUIA}, V_REF {V_REF} m/s, {TEMPO_CORRIDA:.0f} s, PD + FF (KP {KP}, TD {TD}, TAU_VDES {TAU_VDES}, K_FF {K_FF}, TAU_FF {TAU_FF}), "
+	print(f"CAMINHO {CAMINHO}, V_REF {V_REF} m/s, {TEMPO_CORRIDA:.0f} s, PD + FF (KP {KP}, TD {TD}, TAU_VDES {TAU_VDES}, K_FF {K_FF}, TAU_FF {TAU_FF}), "
 	      f"Stanley (K {K_STANLEY}, K_SOFT {K_SOFT}, sinal {SINAL_DIRECAO:+.0f}, trim {TRIM_DIRECAO} graus), "
 	      f"acelerador max {ACELERADOR_MAX} graus, ADAS {'ligado' if ADAS_ON else 'DESLIGADO'}, "
-	      f"filtro {'classificador' if CLASSIFICADOR_COR else 'relativo' if FILTRO_RELATIVO else 'saturacao'}, horizonte {'auto' if HORIZONTE_AUTO else 'fixo'}, RMS fita {RMS_MAX_FITA * 100:.1f} cm, grava quadros {'sim' if GRAVA_QUADROS else 'nao'}, mp4 {'sim' if GRAVA_VIDEO else 'nao'}, "
-	      f"busca arco {'sim' if BUSCA_ARCO else 'nao'}, re {'sim' if BUSCA_RE else 'nao'}, "
-	      f"filtro EKF {'LIGADO' if FILTRO_EKF else 'desligado'}, supervisor {SUPERVISOR}, "
+	      f"grava quadros {'sim' if GRAVA_QUADROS else 'nao'}, mp4 {'sim' if GRAVA_VIDEO else 'nao'}, supervisor {SUPERVISOR}, "
 	      f"mapa de cones {'LIGADO (atraso da camera ' + str(MAPA_ATRASO_CAMERA) + ' s)' if MAPA_CONES else 'desligado'}", flush=True)
 	if _novo():
-		print("CAMINHO NOVO (fva_car/caminho.py): sem o mapa acima, sem busca, supervisor, EKF nem horizonte automatico; a velocidade e limitada pelo caminho a vista", flush=True)
+		print("CAMINHO NOVO (fva_car/caminho.py): sem o mapa acima nem o supervisor; a velocidade e limitada pelo caminho a vista", flush=True)
 
 def _cria_carro():
 	car = Car({
@@ -2039,6 +1637,7 @@ def _cria_carro():
 	})
 	car.atuador.set_trim(steer=np.deg2rad(TRIM_DIRECAO))
 	car.atuador.max_throttle = min(car.atuador.max_throttle, np.deg2rad(ACELERADOR_MAX))
+	car.atuador.watchdog_s = WATCHDOG_S   # (so com o servos.py patcheado) None = desligado
 	return car
 
 def _laco_de_controle(car, sonar_log, lateral_log):
@@ -2068,14 +1667,9 @@ def _salva_logs(car, sonar_log, lateral_log):
 			_salva_caminho(car)
 		except Exception as erro:   # o resto da gravacao e o car.close() nao podem cair por causa disto
 			print(f"caminho.csv / caminho_quadros.npz NAO salvos: {erro!r}", flush=True)
-	if MEDE_GUINADA:
-		_salva_guinada(car)
 
 def corrida(car):
-	global MAPA_ATRASO_CAMERA, H_CHAO
-	if MEDE_GUINADA:
-		H_CHAO = homografia_pinhole(0.0)   # mede contra a camera suposta reta
-		print("MEDE_GUINADA: calibracao da camera, o carro NAO anda. Carro parado e paralelo a uma fita amarela reta", flush=True)
+	global MAPA_ATRASO_CAMERA
 	if CAMERA_ULTIMO_QUADRO and hasattr(car, 'get_image_t'):
 		MAPA_ATRASO_CAMERA = ATRASO_SEM_FILA   # o quadro e carimbado na chegada: a compensacao e so exposicao + USB
 		print(f"CAMERA: quadro mais recente, carimbo na chegada; compensacao {MAPA_ATRASO_CAMERA} s", flush=True)

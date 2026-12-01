@@ -16,7 +16,16 @@ P = dict(
     E_MAX=1.25, E_LENTO=0.6, L_MIN_RAIO=0.6,
     # CHAVE: suaviza o afastamento a fileira antes de montar o caminho (media movel de +-LISO_D pontos de PASSO). 0 = desligada; 4 = +-0,4 m, o valor
     # testado (1/12, so simulador e replay de 26/11: caminho mais longo e menos toques; erro p95 a 1,2 m 3 cm pior). Nao testada no carro. PLANO_SIM.md
-    LISO_D=0)
+    LISO_D=0,
+    # CHAVE: fileira sem rotulo de lado (so cones longe do carro) recebe o lado dos cones da mesma COR a ate COR_LADO m do carro, em vez da reta
+    # extrapolada. Sem isto, na entrada de uma curva fechada a fileira de fora (cones a direita do carro e longe a esquerda) saia "a esquerda",
+    # as duas fileiras ficavam do mesmo lado e o metodo parava sem caminho (1/12, corrida 060003, 24 s). 0 = desligada; 2.5 = o valor testado
+    # (so replay de 1/12). Nao testada no carro.
+    COR_LADO=2.5,
+    # CHAVE (agnostico a cor): o lado de cada fileira sai da GEOMETRIA relativa, nao do lado de cada cor nem da reta da propria fileira (lado()).
+    # Com o caminho anterior: lado = onde a fileira fica em relacao a ele. Sem ele e com as duas fileiras: a de y maior e a esquerda.
+    # 0 = desligada; 1 = so quando lado() esta em duvida ou as duas fileiras caem do mesmo lado; 2 = sempre manda. So replay. Nao testada no carro.
+    LADO_REL=0)
 
 
 def arco(pts):
@@ -196,6 +205,27 @@ def lado(xy, p=P):
     else:
         return 0
     return 0 if abs(y0) < p['LADO_MIN'] else int(np.sign(y0))
+
+
+def lado_rel(c, confs, ant, p=P):
+    # {cor: +1 esquerda / -1 direita} so por geometria. confs = {cor: indices em c das fileiras confirmadas}; ant = caminho anterior no carro ou None
+    out = {}
+    if ant is not None and len(ant) > 1:
+        for a, conf in confs.items():     # projeta(): + = o caminho passa a esquerda do cone, ou seja o cone esta a direita
+            if conf:
+                o = -float(np.mean([projeta(ant, c[j])[1] for j in conf]))
+                if abs(o) > p['LADO_MIN']:
+                    out[a] = 1 if o > 0 else -1
+        return out
+    if all(len(v) >= 1 for v in confs.values()):
+        xm = float(np.mean(c[sum(confs.values(), []), 0]))
+        y = {}
+        for a, conf in confs.items():
+            q = c[conf][np.argsort(c[conf][:, 0])]
+            y[a] = float(np.interp(xm, q[:, 0], q[:, 1]))
+        if abs(y[True] - y[False]) > 2 * p['LADO_MIN']:
+            out[True], out[False] = (1, -1) if y[True] > y[False] else (-1, 1)
+    return out
 
 
 def marca_lado(mapa, idx, s):
@@ -418,10 +448,12 @@ class Planejador:
             if _resto(ant)[1] <= p['PASSO']:
                 ant = None
         fileiras, lados, mesmo = [], {}, False
+        seqs = {alvo: cadeia(c, cor, alvo, ant, p) for alvo in (True, False)}
+        confs = {alvo: [j for j in s if m[j, VISTAS] >= 2] for alvo, s in seqs.items()}   # lado e par: so os vistos 2 vezes
+        rel = lado_rel(c, confs, ant, p) if p.get('LADO_REL') else {}
         for alvo in (True, False):
-            seq = cadeia(c, cor, alvo, ant, p)
+            seq, conf = seqs[alvo], confs[alvo]
             fileiras.append(c[seq])                                   # o corte usa todos
-            conf = [j for j in seq if m[j, VISTAS] >= 2]              # lado e par: so os vistos 2 vezes
             if not conf:
                 continue
             g = lado(c[conf], p)
@@ -429,6 +461,11 @@ class Planejador:
                 marca_lado(m, [j for j in conf if -p['ATRAS'] <= c[j, 0] <= p['X_PERTO']], g)
             rot = m[conf, LADO]
             k = int(np.sign(rot.sum())) if rot.any() else g           # empate de rotulos = duvida
+            if p['COR_LADO'] and not rot.any():
+                voto = m[(cor == alvo) & (np.hypot(c[:, 0], c[:, 1]) <= p['COR_LADO']), LADO].sum()
+                k = int(np.sign(voto)) if voto else k
+            if alvo in rel and (p['LADO_REL'] == 2 or k == 0 or k in lados):   # geometria relativa: manda (2) ou so resolve duvida e conflito (1)
+                k = rel[alvo]
             if k:
                 if k in lados:          # duas fileiras no mesmo lado: so e contradicao se as duas tem 2+ cones confirmados
                     mesmo = mesmo or min(len(conf), len(lados[k][1])) >= 2

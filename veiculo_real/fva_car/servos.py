@@ -29,6 +29,7 @@ ZERO_THROTTLE_ANGLE = np.deg2rad(95.0)
 GAIN_TORQUE_FORWARD = 0.4 # [rad/s] por unidade de pseudo-torque
 GAIN_TORQUE_REVERSE = 1.2 # [rad/s] por unidade de pseudo-torque
 GEAR_SHIFTING_TIME  = 2.5  # tempo para a troca de marcha [s]
+WATCHDOG_DTH        = -0.0826  # [rad/s] taxa do acelerador sem set_torque recente (watchdog_s): equivale a u = -0.5
 
 class Gear(Enum):
     FORWARD = "forward"
@@ -83,6 +84,9 @@ class Servos:
 		
 		# derivada do pwm
 		self.dth_pwm = 0.0
+		# watchdog: com watchdog_s (s) e sem set_torque por esse tempo, o acelerador baixa em vez de seguir somando o ultimo u (laco de controle travado). None = desligado
+		self.watchdog_s = None
+		self.t_torque = time.monotonic()
 		# inicializa tracao
 		self.th_pwm = np.clip(float(throttle), 0.0, self.max_throttle)
 		self._set_pwm(self.th_pwm)
@@ -168,8 +172,13 @@ class Servos:
 			# envia comando de tracao
 			with self.lock:
 				if self.gear == Gear.FORWARD:
-					# integra pwm
-					self.th_pwm += self.dth_pwm * self.dt
+					# integra pwm (laco de controle parado: alem de watchdog_s nao sobe; alem de 4*watchdog_s desce)
+					dth = self.dth_pwm
+					if self.watchdog_s is not None and time.monotonic() - self.t_torque > self.watchdog_s:
+						dth = min(dth, 0.0)
+						if time.monotonic() - self.t_torque > 4.0 * self.watchdog_s:
+							dth = min(dth, WATCHDOG_DTH)
+					self.th_pwm += dth * self.dt
 					# limita tracao com anti-windup
 					self.th_pwm = np.clip(self.th_pwm, 0.0, self.max_throttle)
 				#
@@ -214,6 +223,7 @@ class Servos:
 		# transforma torque para rad
 		with self.lock:
 			self.dth_pwm = self.gain_torque * T
+			self.t_torque = time.monotonic()
 	
 	########################################
 	# seta steer do veiculo (st in rad)		
