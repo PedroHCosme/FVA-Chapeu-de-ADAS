@@ -25,7 +25,14 @@ P = dict(
     # CHAVE (agnostico a cor): o lado de cada fileira sai da GEOMETRIA relativa, nao do lado de cada cor nem da reta da propria fileira (lado()).
     # Com o caminho anterior: lado = onde a fileira fica em relacao a ele. Sem ele e com as duas fileiras: a de y maior e a esquerda.
     # 0 = desligada; 1 = so quando lado() esta em duvida ou as duas fileiras caem do mesmo lado; 2 = sempre manda. So replay. Nao testada no carro.
-    LADO_REL=0)
+    LADO_REL=0,
+    # CHAVE: so cones vistos pelo menos CORTE_VISTAS vezes cortam o caminho por proximidade (D_CORTE). 060003 (30/10): o caminho era cortado a ~7 cm de
+    # cones no MEIO do corredor com 2-16 vistas (reflexos/falsos; os reais da fileira tem 100-500) e o carro ficava sem caminho. Os da fileira continuam
+    # no teste de cruzamento. 0 = todos cortam (como era).
+    CORTE_VISTAS=0,
+    # CHAVE: planejador por ARCOS CANDIDATOS (tentaculos), sem fileiras, sem lado de cor e sem cadeias. 0 = o metodo de fileiras. Ver tentaculos().
+    TENT=0, TENT_DS=0.15, TENT_H=3.0, TENT_S1=1.0, TENT_NK=7, TENT_VISTAS=3, TENT_CENTRO=20, TENT_BARREIRA=20, TENT_LIGA=1.3, TENT_VAZIO=0.03, TENT_TAU=2.5,
+    TENT_W_K=0.02, TENT_W_START=1.0, TENT_W_ANT=0.5, TENT_H0=0.6, TENT_Y0=(-0.25, 0.0, 0.25), TENT_T0=(-0.15, 0.0, 0.15))
 
 
 def arco(pts):
@@ -415,6 +422,122 @@ def _comeca_a_frente(pts, s):
     return s <= 1e-9 and pts[0, 0] > 0.1
 
 
+_TENT = {}
+
+
+def _modelos(p):
+    # arcos de duas curvaturas (k1 nos primeiros TENT_S1 m, k2 no resto, ate TENT_H) saindo da origem com rumo 0; (A, N, 3) = x, y, rumo. Calculados uma vez
+    chave = (p['TENT_H'], p['TENT_S1'], p['TENT_NK'], p['R_MIN'], p['TENT_DS'])
+    if chave not in _TENT:
+        kmax = 1.0 / p['R_MIN']
+        ks = np.linspace(-kmax, kmax, p['TENT_NK'])
+        ds = p['TENT_DS']
+        n = int(round(p['TENT_H'] / ds))
+        n1 = int(round(p['TENT_S1'] / ds))
+        arcos, kk = [], []
+        for k1 in ks:
+            for k2 in ks:
+                k = np.where(np.arange(n) < n1, k1, k2)
+                th = np.concatenate([[0.0], np.cumsum(k * ds)])[:n + 1]
+                x = np.concatenate([[0.0], np.cumsum(np.cos(th[:-1] + k * ds / 2) * ds)])
+                y = np.concatenate([[0.0], np.cumsum(np.sin(th[:-1] + k * ds / 2) * ds)])
+                arcos.append(np.column_stack([x, y, th]))
+                kk.append((k1, k2))
+        _TENT[chave] = (np.array(arcos), np.array(kk))
+    return _TENT[chave]
+
+
+def tentaculos(c, cor, vistas, ant, h, p):
+    """Caminho no corredor sem fileiras e sem lados. c = cones no carro (M x 2), cor, vistas (M). ant = caminho anterior no carro ou None; h = meia largura (m).
+    Testa arcos de duas curvaturas saindo de varias posicoes e rumos perto do carro. Rejeita o arco que passa a menos de D_CORTE de um cone ou cruza uma barreira
+    (segmento entre dois cones da MESMA cor a ate TENT_LIGA m: so agrupa fileira, nao diz o lado). Custo: centralizar (distancia ao cone mais perto de cada lado do
+    proprio arco; com um lado so, ficar a h dele), curvatura, partida longe do carro, distancia ao caminho anterior. Devolve (pts N x 2 no carro, dl, dr, h novo) ou None."""
+    mod, kk = _modelos(p)
+    ok = (vistas >= p['TENT_VISTAS']) & (c[:, 0] > -1.0) & (c[:, 0] < p['TENT_H'] + 1.5) & (np.abs(c[:, 1]) < 3.0)
+    if ok.sum() < 1:
+        return None
+    q, cr, vi = c[ok], cor[ok], vistas[ok]
+    cent = vi >= min(p['TENT_CENTRO'], 0.3 * vi.max())     # cones que contam para centralizar (os de poucas vistas so contam como obstaculo)
+    y0s, t0s = np.array(p['TENT_Y0']), np.array(p['TENT_T0'])
+    # arcos (S, A, N, 2) por rotacao e deslocamento da partida
+    cs, sn = np.cos(t0s), np.sin(t0s)
+    X = mod[None, :, :, 0] * cs[:, None, None] - mod[None, :, :, 1] * sn[:, None, None]
+    Y = mod[None, :, :, 0] * sn[:, None, None] + mod[None, :, :, 1] * cs[:, None, None]
+    Th = mod[None, :, :, 2] + t0s[:, None, None]
+    S = len(t0s) * len(y0s)
+    P0 = np.repeat(np.arange(len(t0s)), len(y0s))
+    P1 = np.tile(np.arange(len(y0s)), len(t0s))
+    ax = X[P0] + 0.0
+    ay = Y[P0] + y0s[P1][:, None, None]
+    th = Th[P0]
+    A = ax.shape[1]
+    ax, ay, th = ax.reshape(S * A, -1), ay.reshape(S * A, -1), th.reshape(S * A, -1)
+    # (R, N) contra cones (M)
+    dx = q[None, None, :, 0] - ax[:, :, None]
+    dy = q[None, None, :, 1] - ay[:, :, None]
+    d = np.hypot(dx, dy)
+    valido = ~(d < p['D_CORTE'] + 0.03).any((1, 2))   # +3 cm: a amostragem de TENT_DS nao pega o ponto mais perto do segmento
+    if not valido.any():
+        return None
+    # barreiras: pares da mesma cor, ambos com vistas suficientes, a ate TENT_LIGA m. Testadas so nos melhores arcos (mais barato)
+    fortes = vi >= p['TENT_BARREIRA']
+    DD = np.hypot(q[:, None, 0] - q[None, :, 0], q[:, None, 1] - q[None, :, 1])
+    bi, bj = np.nonzero(np.triu((cr[:, None] == cr[None, :]) & fortes[:, None] & fortes[None, :] & (DD <= p['TENT_LIGA']), 1))
+
+    def cruza(idx):
+        b0, b1 = q[bi][None, None], q[bj][None, None]
+        cz = lambda u, v: u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+        a0e = np.stack([ax[idx, :-1], ay[idx, :-1]], -1)[:, :, None]
+        a1e = np.stack([ax[idx, 1:], ay[idx, 1:]], -1)[:, :, None]
+        o1, o2 = cz(b1 - b0, a0e - b0), cz(b1 - b0, a1e - b0)
+        o3, o4 = cz(a1e - a0e, b0 - a0e), cz(a1e - a0e, b1 - a0e)
+        return ((o1 * o2 < 0) & (o3 * o4 < 0)).any((1, 2))
+
+    # lados: relativos ao PROPRIO arco (tangente do ponto), so cones ao lado (|along| <= 0.6)
+    tx, ty = np.cos(th)[:, :, None], np.sin(th)[:, :, None]
+    along = dx * tx + dy * ty
+    lat = tx * dy - ty * dx
+    perto = (np.abs(along) <= 0.6) & cent[None, None, :]
+    CAP = 1.5
+    dl = np.where(perto & (lat > 0), lat, CAP).min(2)
+    dr = np.where(perto & (lat < 0), -lat, CAP).min(2)
+    ambos, so_e, so_d = (dl < CAP) & (dr < CAP), (dl < CAP) & (dr >= CAP), (dr < CAP) & (dl >= CAP)
+    cst = np.where(ambos, ((dl - dr) / 2) ** 2, np.where(so_e, (dl - h) ** 2, np.where(so_d, (dr - h) ** 2, p['TENT_VAZIO'])))
+    s = np.arange(ax.shape[1]) * p['TENT_DS']
+    w = np.exp(-s / p['TENT_TAU'])
+    custo = (cst * w).sum(1) / w.sum()
+    k12 = np.tile(kk, (S, 1))
+    custo = custo + p['TENT_W_K'] * (k12 ** 2).sum(1) + p['TENT_W_START'] * (y0s[P1].repeat(A) ** 2 + (0.5 * t0s[P0].repeat(A)) ** 2)
+    if ant is not None and len(ant) > 1:
+        a = ant[(ant[:, 0] > 0.0)]
+        if len(a) > 1:
+            xs = np.interp(np.arange(0.2, min(a[:, 0].max(), p['TENT_H']), 0.2), a[:, 0], a[:, 1])
+            idx = np.round(np.arange(0.2, min(a[:, 0].max(), p['TENT_H']), 0.2) / p['TENT_DS']).astype(int)
+            idx = idx[idx < ax.shape[1]]
+            custo = custo + p['TENT_W_ANT'] * ((ay[:, idx] - xs[:len(idx)]) ** 2).mean(1)
+    custo = np.where(valido, custo, np.inf)
+    ordem, i = np.argsort(custo), None
+    for a0 in range(0, min(len(ordem), 400), 40):
+        idx = ordem[a0:a0 + 40]
+        idx = idx[np.isfinite(custo[idx])]
+        if not len(idx):
+            break
+        mau = cruza(idx) if len(bi) else np.zeros(len(idx), bool)
+        if not mau.all():
+            i = int(idx[np.argmin(mau)])           # o primeiro (de menor custo) sem cruzamento
+            break
+    if i is None:
+        return None
+    pts = np.column_stack([ax[i], ay[i]])
+    h2 = h
+    if ambos[i].sum() >= 5:
+        h2 = float(np.clip(0.9 * h + 0.1 * np.median((dl[i] + dr[i])[ambos[i]]) / 2, 0.35, 1.0))
+    # prefixo de 3 pontos para tras (o caminho cobre o carro)
+    ang = th[i, 0]
+    pre = pts[0] - p['TENT_DS'] * np.arange(2, 0, -1)[:, None] * np.array([np.cos(ang), np.sin(ang)])
+    return np.vstack([pre, pts]), np.concatenate([[CAP] * 2, dl[i]]), np.concatenate([[CAP] * 2, dr[i]]), h2
+
+
 class Planejador:
     """Thread da visao: um quadro() por imagem."""
 
@@ -428,6 +551,24 @@ class Planejador:
 
     def destrava(self):
         self.mapa = destrava(self.mapa)
+
+    def _tentaculos(self, m, c, cor, ant, pose, t, salto):
+        p = self.p
+        r = tentaculos(c, cor, m[:, VISTAS], ant, getattr(self, 'h', p['TENT_H0']), p) if len(m) else None
+        if r is None:
+            pts, folga = np.zeros((0, 2)), np.zeros((0, 2))
+        else:
+            pts, dl, dr, self.h = r
+            folga = np.column_stack([dl, dr])
+            folga[folga >= 1.5] = np.inf
+        mundo = para_mundo(pose, pts[:, 0], pts[:, 1]) if len(pts) else np.zeros((0, 2))
+        if len(pts) > 1:
+            self.ant = mundo
+        self.n += 1
+        self.res = Resultado(self.n, t, mundo, np.zeros(len(pts)), folga, m[:, :2].copy(), np.nan, salto)
+        for a in (self.res.pts, self.res.origem, self.res.folga, self.res.cones):
+            a.setflags(write=False)
+        return self.res
 
     def quadro(self, x, y, verde, pose, t, salto=0):
         p = self.p
@@ -447,6 +588,8 @@ class Planejador:
             ant = ant[max(_antes_do_carro(ant) - 10, 0):]             # consumido ao andar (fica 1 m atras)
             if _resto(ant)[1] <= p['PASSO']:
                 ant = None
+        if p.get('TENT'):
+            return self._tentaculos(m, c, cor, ant, pose, t, salto)
         fileiras, lados, mesmo = [], {}, False
         seqs = {alvo: cadeia(c, cor, alvo, ant, p) for alvo in (True, False)}
         confs = {alvo: [j for j in s if m[j, VISTAS] >= 2] for alvo, s in seqs.items()}   # lado e par: so os vistos 2 vezes
@@ -488,7 +631,8 @@ class Planejador:
                 a = ponto(ref, nova[1])
                 self.ancora = (nova[0], para_mundo(pose, *a), self.andado + max(float(a[0]), 0.0))   # odometro quando o eixo passar por ela
         i = _antes_do_carro(pts)
-        livre, self.contador = corta(pts[i:], c, fileiras, self.contador, p)
+        c_corte = c[m[:, VISTAS] >= p['CORTE_VISTAS']] if p.get('CORTE_VISTAS') else c
+        livre, self.contador = corta(pts[i:], c_corte, fileiras, self.contador, p)
         fim = i + len(livre) if len(livre) > 1 else 0
         pts, origem = pts[max(i - 3, 0):fim], origem[max(i - 3, 0):fim]
         folga = np.full((len(pts), 2), np.inf)
@@ -499,7 +643,7 @@ class Planejador:
         if len(pts) > 1:
             self.ant = mundo
         self.n += 1
-        self.res = Resultado(self.n, t, mundo, origem.copy(), folga, m[:, :2].copy(),
+        self.res = Resultado(self.n, t, mundo, origem.copy(), folga, (m[m[:, VISTAS] >= p['CORTE_VISTAS'], :2] if p.get('CORTE_VISTAS') else m[:, :2]).copy(),
                              np.nan if self.ancora is None else self.ancora[0], salto)
         for a in (self.res.pts, self.res.origem, self.res.folga, self.res.cones):
             a.setflags(write=False)

@@ -51,6 +51,8 @@ import os
 ########################################
 # --- O QUE O CARRO SEGUE
 CAMINHO        = 'atual' # 'atual' = metodo de hoje | 'novo' = fileiras de cones (fva_car/caminho.py; SPEC_CAMINHO.md)
+PLANEJADOR_NOVO = 'fileiras'   # (so com CAMINHO = 'novo') 'fileiras' = o planejador de cadeias | 'arcos' = arcos candidatos sobre o mapa, sem fileiras nem lado de cor (caminho.tentaculos). Replay de 30/10: caminho >= 1,5 m em 46-91% dos quadros contra 37-72%, MAS em malha fechada no simulador (n=12) foi pior: hoje_dir 8/12 contra 11/12 e |e| maior. Experimental
+EXIGE_GIRO_NOVO = False     # True = o metodo novo fica parado sem giroscopio (como era). False = sem giroscopio o rumo vem do modelo (car.w), como no 'atual'
 
 # --- SEGURANCA
 ADAS_ON        = False  # False = sem supervisor (SEGUREM o carro)
@@ -71,11 +73,11 @@ PROPAGA_COM_GIRO = True  # True = entre quadros a previsao do corredor anda com 
 VEL_POR_CURVATURA = True # True = o alvo de velocidade cai pela curvatura MEDIDA a frente (limite v^2*kappa <= A_LAT_CURVA), alem de cair pelo esterco atual. False = so pelo esterco (V_CURVA). O esterco chega ~0,5 s depois da curva aparecer: a 1,5 m/s isso e 0,75 m de curva sem freio.
                           # Cones: a curvatura vem de um ajuste separado (_curva_a_frente, PESO_K_FRENTE), ~2 m antes da curva. Simulador (26/11): a 0,7 m/s nao muda nada; a 1,0-1,2 m/s entra mais devagar
                           # (R 1,5: 0,45 contra 0,63 m/s) mas nao melhorou erro nem chegadas (o freio pelo esterco ja bastava la). O sim freia melhor que o carro real (so desliza, ~0,6 m/s^2): testar na pista
-CONTROLADOR    = 'pp'   # 'stanley' | 'pp' (pure pursuit, [DIRECAO]: mira um ponto da fita a Ld = PP_LD0 + PP_KV*v a frente). Simulador sem IMU (agente4, 01/12): o pp zera o esterco no batente em reta (22% -> 0-1%) e e menos oscilante; na curva so ajuda onde ha caminho. Nao testado no carro real
+CONTROLADOR    = 'pp'   # 'stanley' | 'pp' (pure pursuit ADAPTATIVO do colega, ver [DIRECAO]: no carro real em 01/12 fez todas as curvas). Simulador sem IMU (agente4, 01/12): o pp zera o esterco no batente em reta (22% -> 0-1%) e e menos oscilante; na curva so ajuda onde ha caminho. Nao testado no carro real
 FF_CURVATURA   = False   # (so com 'stanley') True = o Stanley ganha o esterco que a curvatura medida pede (atan(L*kappa)/G_ESTERCO). Sem ele o carro corre por fora na curva: e ~ (K_SOFT+v)/K * tan(L*kappa) = 16 cm a 0,8 m/s e raio 1,5 m (logs de 23/11: +13 cm na esquerda, -8 na direita)
 
 # --- PARTIDA E BAIXA VELOCIDADE (analise de 1/12, analise/partida_1dez/; numeros no bloco [PARTIDA])
-LEI_PARTIDA    = False  # False | 'remendo' (= True) | 'th' (remendo + malha de acelerador, ver _u_th). 'remendo' = (1) arrancada por limiar: acelerador rapido ate perto do limiar de arrancada aprendido e devagar ate v > V_MOVE (hoje 3-13 s parado com u = KP*V_REF = 0,14); (2) caminho perdido / fuzzy < F_PARE = PAUSA: segura o acelerador por T_PAUSA e depois baixa so ate o piso (limiar - PISO_MARGEM), sem zerar a lei; so PARA de verdade (u = -1 ate 0, zera a lei) depois de T_PARA, no ADAS ou carro preso; (3) acelerador limitado a limiar + (vdes + V_FOLGA)/G_NOM (sem windup: a 061115 foi de 0 a 1,15 m/s). False = a lei de sempre. Nao testado no carro real
+LEI_PARTIDA    = 'remendo'  # (ligado como no teste do colega em 01/12, que fez todas as curvas)  False | 'remendo' (= True) | 'th' (remendo + malha de acelerador, ver _u_th). 'remendo' = (1) arrancada por limiar: acelerador rapido ate perto do limiar de arrancada aprendido e devagar ate v > V_MOVE (hoje 3-13 s parado com u = KP*V_REF = 0,14); (2) caminho perdido / fuzzy < F_PARE = PAUSA: segura o acelerador por T_PAUSA e depois baixa so ate o piso (limiar - PISO_MARGEM), sem zerar a lei; so PARA de verdade (u = -1 ate 0, zera a lei) depois de T_PARA, no ADAS ou carro preso; (3) acelerador limitado a limiar + (vdes + V_FOLGA)/G_NOM (sem windup: a 061115 foi de 0 a 1,15 m/s). False = a lei de sempre. Nao testado no carro real
 WATCHDOG_S     = None   # s -- (servos.py) None = desligado. Sem set_torque por este tempo (laco de controle travado: 0,2 a 3,8 s em 25 corridas) o servos.py nao deixa mais o acelerador SUBIR (segura se o ultimo u era positivo); sem set_torque por 4x este tempo ele baixa o acelerador (u equivalente -0,5). Sem isto, o u = +1 do instante da trava sobe 12,5 graus em 1,3 s (063116: v 1,59). Sugestao: 0.25. Nao testado no carro real
 
 # --- VIDEO E GRAVACAO
@@ -91,7 +93,7 @@ V_REF          = 1   # m/s -- velocidade de cruzeiro na reta
 V_CURVA        = 0.7    # m/s -- alvo com a direcao no batente (entre 0 e 20 graus cai linear de V_REF ate aqui)
 TAXA_RAMPA_V   = 0.9    # m/s^2 -- inclinacao maxima da referencia, subindo e descendo
 A_LAT_CURVA    = 0.33   # m/s^2 -- (so vale com VEL_POR_CURVATURA) aceleracao lateral admitida: v <= sqrt(A_LAT_CURVA / curvatura). 0,33 = a curva de raio 1,5 m a 0,7 m/s, a velocidade em que ela foi validada (analise/sim_curva_mapa.py); raio 3 m -> 1,0 m/s, raio 5 m -> 1,3 m/s. Ainda sem medida no carro
-ANTECIPA_DIRECAO = 0.33  # s -- (0 desliga) o Stanley age sobre a fita prevista este tempo a frente (o atraso medido da direcao e 0,30-0,36 s): a roda vira antes da curva
+ANTECIPA_DIRECAO = 0.33  # s -- (0 desliga; SO no 'stanley': o 'pp' nao usa) o Stanley age sobre a fita prevista este tempo a frente (o atraso medido da direcao e 0,30-0,36 s): a roda vira antes da curva
 E_MAX_CONES    = 0.85 #valor original 0.6    # m -- corredor com |e| maior que isto e descartado. 0,6 = o de antes; o carro que abre na curva e passa da fileira para e nunca mais anda (26/11: e 0,7-1,0 m por 25 s)
 PESO_K_FRENTE  = 0.05  # (so vale com VEL_POR_CURVATURA) a priori da curvatura no ajuste separado que so serve ao limite de velocidade (a do Stanley usa PESO_K)
 TAU_CURVATURA  = 0.3   # s -- filtro da curvatura medida para o limite de velocidade: a medida pula entre quadros e o carro nao freia por um quadro ruim
@@ -238,7 +240,12 @@ MAPA_FALTAS    = 6         # quadros seguidos em que o cone devia estar a vista 
 MAPA_VISIVEL_X = (0.5, 3.0)   # m -- faixa em que a falta de um cone conta
 MAPA_VISIVEL_ANG = np.deg2rad(24.0)   # rad -- metade do campo (FOV_HORIZONTAL / 2 = 30) com folga
 MAPA_X_MIN     = 0.2     # m -- cone do mapa mais perto que isto do eixo dianteiro nao entra no ajuste (a camera nao ve abaixo de ~1,2 m: sao cones guardados). -0,3 melhora so a leitura crua (analise/leitura_caos.py); em malha fechada com caos na deteccao piora (analise/sim_caos.py: nivel 1, 3/8 falhas contra 0/8)
-MAPA_MAX_CONES = 40        # cones guardados no mapa (nunca deve chegar a isto num corredor: guarda os mais perto)
+SEM_GIRO_G     = 0.0     # [PROPOSTA, SEM IMU] 0 = desligada (usa car.w). >0: sem giroscopio o rumo do mapa integra w = SEM_GIRO_G * v/L * tan(esterco de SEM_GIRO_TAU s atras)
+SEM_GIRO_TAU   = 0.3     # s -- atraso do esterco (medido 0,30-0,36 s)
+COR_MIN_CONES  = 2      # [PROPOSTA agente3, 1/12] 0 = desligada. Uma cor so vira fileira com >= este numero de cones; com menos, o corredor sai da OUTRA cor + a largura aprendida, e lado/largura nao sao aprendidos nesse quadro (cone solto, falso positivo ou um verde distante, virava fileira e girava lado e largura)
+CONSENSO_MAPA  = True   # [PROPOSTA] True = o portao contra a previsao (MAPA_PORTAO_E/PSI) so descarta a medida do mapa se o quadro SOZINHO nao concorda com ela (PORTAO_REINICIO_*): dois estimadores independentes que concordam valem mais que a previsao do corredor antigo
+E_MAX_PERDIDO  = 1.5     # [PROPOSTA] 0 = desligada. |e| maximo aceito quando a previsao ja expirou (sem_fita >= D_SEM_FITA): perdido, nao ha referencia para comparar, e o E_MAX_CONES fixo trava o carro para sempre (parado nada muda)
+MAPA_MAX_CONES = 40       # cones guardados no mapa (nunca deve chegar a isto num corredor: guarda os mais perto)
 
 ########################################
 # PARAMETROS [DIRECAO] Stanley
@@ -248,9 +255,13 @@ MAPA_MAX_CONES = 40        # cones guardados no mapa (nunca deve chegar a isto n
 ########################################
 K_STANLEY      = 2.33   # 1/s -- taxa de convergencia do erro lateral
 K_SOFT         = 0.7    # m/s -- evita K_STANLEY*e/v explodir com v pequeno. Era 0,2: a 0,3-0,5 m/s o ganho efetivo K/(K_SOFT+v) saturava o batente com 8-14 cm de erro. Simulado (analise/ganho_stanley.py): batente 24% -> 9%, inversoes do esterco 1,06 -> 0,74 /s, |e| 5,7 -> 3,6 cm. Nao testado no carro real
-PP_LD0         = 1.2    # m -- (CONTROLADOR = 'pp') distancia de mira Ld = max(PP_LD_MIN, PP_LD0 + PP_KV*v). Bancada sem IMU (agente4, n=20, pista de 01/12): Ld 1,2 = 17/20, 1,0 = 14/20, 0,8 = 12/20 no 'atual'. Sim com caminho conhecido (agente3) preferiu 0,25+0,8v: la nao ha atraso nem ruido de visao. Para comparar: PP_LD0 = 0.25, PP_KV = 0.8 (0,81 m a 0,7 m/s)
-PP_KV          = 0.0    # s
-PP_LD_MIN      = 0.5    # m -- piso de Ld (a v ~ 0 o ganho 2L/Ld explodiria)
+# Pure Pursuit ADAPTATIVO (do colega, testado no carro real em 01/12: fez todas as curvas; unico defeito, andava 'rebolando'): Ld longo na reta, encolhe na curva
+PP_LD0         = 0.9    # m -- lookahead base na reta. Era 0,65 (do colega, fez todas as curvas mas 'rebolava' na reta). 0,9 -> Ld ~1,07 m a 0,7 m/s na reta
+PP_KV          = 0.25   # s -- Ld cresce com v na reta
+PP_K_CURV      = 2.0    # -- Ld = Ld_reta / (1 + PP_K_CURV*|kappa|). Era 1,2. Subiu junto com PP_LD0 para o Ld da CURVA ficar igual ao do colega (kappa 0,5: 0,52 -> 0,54 m): so a reta alonga
+PP_LD_MIN      = 0.50   # m -- piso em curva fechada
+PP_LD_MAX      = 1.15   # m -- teto na reta
+PP_CURVA_FATOR = 0.70   # -- fracao do termo de curvatura no alvo (0,25 se cortar por dentro; 0,75 se abrir por fora)
 SINAL_DIRECAO  = 1.0    # +1 se a fita a esquerda vira as rodas para a ESQUERDA; senao -1
 TRIM_DIRECAO   = 1.0    # graus -- somado a todo comando de direcao (servos.set_trim)
 L_CARRO        = 0.36   # m -- entre-eixos; preve a fita entre quadros e nos vaos
@@ -972,6 +983,12 @@ def _fora_das_fileiras(x, y, verde, ajuste):
 
 def ajusta_corredor(x, y, verde, k_fixo, previsto=None, peso_k=None):
 	# duas passadas: a segunda sem os cones longe das fileiras (cone de outro corredor, mancha verde no chao). None se nao ha cones
+	if COR_MIN_CONES:   # [PROPOSTA] cor com poucos cones nao e fileira: sai do ajuste (a outra cor, se tem cones de sobra, segura sozinha)
+		nv, nr = int(np.count_nonzero(verde)), int(np.count_nonzero(~verde))
+		if 0 < nv < COR_MIN_CONES and nr >= CONE_MIN_PONTOS:
+			x, y, verde = x[~verde], y[~verde], verde[~verde]
+		elif 0 < nr < COR_MIN_CONES and nv >= CONE_MIN_PONTOS:
+			x, y, verde = x[verde], y[verde], verde[verde]
 	usa = np.ones(len(x), bool)
 	for _ in range(2):
 		if np.count_nonzero(usa) < CONE_MIN_PONTOS or np.ptp(x[usa]) < CONE_MIN_TRECHO:
@@ -1068,7 +1085,12 @@ def _atualiza_pose(car):
 		w = w_giro - p['bias']
 	else:
 		w = getattr(car, 'w', 0.0)
-		if _novo() and not _estado.get('sem_giro'):   # sem giroscopio o metodo novo nao anda ate o fim da corrida
+		if SEM_GIRO_G:   # sem IMU: w pelo esterco comandado ATRASADO e com ganho (o car.w usa o comando atual com ganho 1)
+			h = p.setdefault('sth', deque(maxlen=200))
+			h.append((car.t, getattr(car, 'st_log', car.st)))
+			ts_, sts_ = zip(*h)
+			w = SEM_GIRO_G * max(car.v, 0.0) / L_CARRO * float(np.tan(np.interp(car.t - SEM_GIRO_TAU, ts_, sts_)))
+		if _novo() and EXIGE_GIRO_NOVO and not _estado.get('sem_giro'):   # sem giroscopio o metodo novo nao anda ate o fim da corrida
 			_estado['sem_giro'] = True
 			print(f"CAMINHO NOVO: SEM GIROSCOPIO, carro parado ate o fim da corrida (t = {car.t:.1f} s)", flush=True)
 	p['th'] += w * dt
@@ -1147,6 +1169,10 @@ def mede_cones_mapa(img, prevista, t_quadro):
 	def do_mapa():
 		medida = _corredor_dos_cones(xm[vistos], ym[vistos], _estado['mapa'][vistos, 2] > 0.5, prevista, cones)
 		if medida is not None and prevista is not None and (abs(medida[0] - prevista[0]) > MAPA_PORTAO_E or abs(medida[1] - prevista[1]) > MAPA_PORTAO_PSI):
+			if CONSENSO_MAPA:   # [PROPOSTA] o quadro sozinho (sem previsao) concorda com o mapa: a previsao e que esta velha
+				q = _corredor_dos_cones(x, y, verde, None, cones)
+				if q is not None and abs(q[0] - medida[0]) <= PORTAO_REINICIO_E and abs(q[1] - medida[1]) <= PORTAO_REINICIO_PSI:
+					return medida
 			return None   # o mapa discorda demais do que o carro ja sabia: nao e uma medida, e um mapa torto
 		return medida
 	if FONTE_UNICA_MAPA:
@@ -1182,7 +1208,7 @@ def processa_quadro(img, t_quadro):
 	_estado['t_img'] = t_quadro   # so para o painel BEV: o mapa tem de ser desenhado na pose em que o quadro foi captado, nao na de agora
 	recente = _estado.get('visto') and _estado.get('sem_fita', 0.0) < D_SEM_FITA
 	medida = mede_guia(img, _estado.get('fita') if recente else None, t_quadro)
-	if medida is not None and abs(medida[0]) > E_MAX_CONES:   # corredor longe demais
+	if medida is not None and abs(medida[0]) > (E_MAX_PERDIDO if (E_MAX_PERDIDO and not recente) else E_MAX_CONES):   # corredor longe demais (E_MAX_PERDIDO: perdido ha D_SEM_FITA, sem previsao para comparar)
 		medida = None
 	if medida is not None:
 		t_medida = t_quadro - MAPA_ATRASO_CAMERA if MAPA_CONES else t_quadro   # a medida vale para o instante em que o quadro foi captado
@@ -1198,13 +1224,14 @@ def stanley(e, psi, v):
 	return psi + np.arctan2(K_STANLEY * e, K_SOFT + max(v, 0.0))
 
 def pure_pursuit(e, psi, v, kappa=0.0):
-	# esterco [rad] que leva o eixo traseiro ao ponto da fita em x = Ld a frente; /G_ESTERCO: o carro faz so G do comandado.
-	# A fita e o arco y = e + x*tan(psi) + kappa*x^2/2 (kappa = curvatura a frente, + = esquerda). Sem o termo da curvatura o alvo e a reta tangente
-	# e cai por DENTRO da curva em kappa*Ld^2/2 (36 cm a R 2 m e Ld 1,2): o carro vira tarde e toca o cone interno (carro real, 01/12)
-	ld = max(PP_LD_MIN, PP_LD0 + PP_KV * max(v, 0.0))
-	y = e + ld * np.tan(psi) + 0.5 * kappa * ld * ld
-	dist = np.hypot(ld, y)
-	return np.arctan(2.0 * L_CARRO * y / (dist * dist)) / G_ESTERCO   # 2*L*sin(alfa)/dist = 2*L*y/dist^2
+	# esterco [rad] que leva o eixo traseiro ao ponto da fita a Ld a frente (arco y = e + x*tan(psi) + kappa*x^2/2); /G_ESTERCO: o carro faz so G do comandado.
+	# Ld adaptativo: longo na reta, curto na curva. A curvatura so entra acima de FF_KAPPA_MIN (zona morta: ruido na reta)
+	ld_reta = PP_LD0 + PP_KV * max(v, 0.0)
+	ld = float(np.clip(ld_reta / (1.0 + PP_K_CURV * abs(kappa)), PP_LD_MIN, PP_LD_MAX))
+	k_eff = float(np.sign(kappa) * max(abs(kappa) - FF_KAPPA_MIN, 0.0))
+	y = e + ld * np.tan(np.clip(psi, -1.2, 1.2)) + 0.5 * (PP_CURVA_FATOR * k_eff) * ld * ld
+	dist2 = max(ld * ld + y * y, 1e-4)
+	return float(np.arctan(2.0 * L_CARRO * y / dist2) / G_ESTERCO)
 
 def _anda_fita(e, psi, c, ds, delta):
 	# a fita vista depois de o carro andar ds com esterco delta (> 0 = esquerda)
@@ -1242,11 +1269,11 @@ def direcao(car):
 	if _novo():
 		return _direcao_nova(car)
 	e, psi = fita_prevista(car)
-	if ANTECIPA_DIRECAO > 0 and car.v > 0:   # o Stanley olha onde o carro vai estar quando a roda obedecer: anda o corredor ANTECIPA_DIRECAO s com o esterco atual, na curvatura vista a frente
-		e, psi = _anda_fita(e, psi, _curvatura_frente(car) / 2.0, car.v * ANTECIPA_DIRECAO, _esterco_efetivo(car))
-	if CONTROLADOR == 'pp':
+	if CONTROLADOR == 'pp':   # sem ANTECIPA_DIRECAO: o pp ja olha Ld a frente, antecipar duas vezes corta a curva por dentro
 		kappa = _curvatura_frente(car)
 		return SINAL_DIRECAO * float(np.clip(pure_pursuit(e, psi, car.v, kappa if np.isfinite(kappa) else 0.0), -BATENTE, BATENTE))
+	if ANTECIPA_DIRECAO > 0 and car.v > 0:   # o Stanley olha onde o carro vai estar quando a roda obedecer: anda o corredor ANTECIPA_DIRECAO s com o esterco atual, na curvatura vista a frente
+		e, psi = _anda_fita(e, psi, _curvatura_frente(car) / 2.0, car.v * ANTECIPA_DIRECAO, _esterco_efetivo(car))
 	return SINAL_DIRECAO * (stanley(e, psi, car.v) + ff_curvatura(car))
 
 ########################################
@@ -1260,7 +1287,7 @@ def _metodo_novo():
 	# (modulo, Planejador, Condutor), criados no 1o uso e de novo quando o _estado e limpo. O import fica aqui: com 'atual' um fva_car antigo no carro nao derruba o programa
 	if 'novo' not in _estado:
 		from fva_car import caminho
-		p = dict(caminho.P, A_LAT=A_LAT_CURVA, V_CURVA=V_CURVA, X_CAMERA=X_CAMERA, GUINADA=np.deg2rad(GUINADA_CAMERA))
+		p = dict(caminho.P, TENT=int(PLANEJADOR_NOVO == 'arcos'), A_LAT=A_LAT_CURVA, V_CURVA=V_CURVA, X_CAMERA=X_CAMERA, GUINADA=np.deg2rad(GUINADA_CAMERA))
 		_estado.setdefault('novo', (caminho, caminho.Planejador(p), caminho.Condutor(p)))   # setdefault: se as duas threads chegam juntas, ficam com o mesmo
 	return _estado['novo']
 
@@ -1320,6 +1347,7 @@ def _direcao_nova(car):
 		odometro = _estado.get('pose')
 		if odometro and odometro['hist']:
 			w = getattr(car, 'w_imu', np.nan) - odometro['bias']
+			w = w if np.isfinite(w) else getattr(car, 'w', 0.0)   # sem giroscopio: o modelo do esterco
 			pose = caminho.pose_prevista(odometro['hist'][-1][1:], max(car.v, 0.0), w if np.isfinite(w) else 0.0, ANTECIPA_DIRECAO, L_CARRO)
 			lei = condutor.ciclo(res, pose, car.v, car.t, _estado.get('saltos', 0))
 	except Exception as erro:
