@@ -89,6 +89,7 @@ def carrega_main(cfg):
     m.HORIZONTE_AUTO, m.FILTRO_EKF, m.CLASSIFICADOR_COR = False, False, False   # camera sintetica de geometria exata: o horizonte nao precisa ser aprendido
     m.MAPA_CONES, m.SUPERVISOR = bool(cfg['mapa']), 'fuzzy' if cfg['fuzzy'] else 'nitido'
     m.LARGADA_SONAR = False   # o mundo sintetico nao tem obstaculo: a trava nunca soltaria (o cenario da largada liga com const_LARGADA_SONAR=True)
+    m.ARUCO = False           # o mundo sintetico nao desenha ArUco (o cenario do ArUco liga com const_ARUCO=True; analise/verifica_aruco.py)
     for k, v in cfg.items():   # const_NOME = valor troca uma constante do main.py; sem isso valem as do DISCO (as do carro), nao as dos testes
         if k.startswith('const_'):
             setattr(m, k[6:], v)

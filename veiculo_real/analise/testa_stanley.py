@@ -43,6 +43,7 @@ def carrega():
 	m.MAPA_CONES, m.SUPERVISOR, m.FILTRO_EKF = False, 'nitido', False
 	m.CLASSIFICADOR_COR = False   # as imagens sinteticas testam a geometria; o classificador (treinado em fotos reais) e conferido na foto real
 	m.LARGADA_SONAR = False   # sem obstaculo no mundo sintetico (a largada e conferida em analise/verifica_largada.py)
+	m.ARUCO = False           # sem ArUco no mundo sintetico (analise/verifica_aruco.py)
 	return m
 
 
@@ -238,7 +239,7 @@ def roda_main(**troca):
 	cv2_falso = types.SimpleNamespace(FONT_HERSHEY_SIMPLEX=0, putText=lambda *a: None, IMWRITE_PNG_COMPRESSION=16, imwrite=imwrite_falso)
 	sys.modules['fva_car'], sys.modules['fva_car.filter'], sys.modules['cv2'] = pacote, pacote.filter, cv2_falso
 	src = (REAL / 'main.py').read_text(encoding='utf-8')
-	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), GUINADA_CAMERA='0.0', MEDE_GUINADA='False', VIDEO_BEV='False', SINAL_DIRECAO='1.0', CLASSIFICADOR_COR='False', MAPA_CONES='False', SUPERVISOR="'nitido'", LARGADA_SONAR='False'), **troca)   # chaves isoladas das do disco
+	troca = dict(dict(TEMPO_CORRIDA='1.0', ALTURA_CAMERA=str(ALT), X_CAMERA=str(XC), LINHA_HORIZONTE=str(LH), GUINADA_CAMERA='0.0', MEDE_GUINADA='False', VIDEO_BEV='False', SINAL_DIRECAO='1.0', CLASSIFICADOR_COR='False', MAPA_CONES='False', SUPERVISOR="'nitido'", LARGADA_SONAR='False', ARUCO='False'), **troca)   # chaves isoladas das do disco
 	for nome, valor in troca.items():
 		src, n = re.subn(rf'(?m)^{nome}(\s*)=\s*[^#\n]*', rf'{nome}\g<1>= {valor}  ', src)
 		assert n == 1, f'{nome} nao encontrado no main.py'

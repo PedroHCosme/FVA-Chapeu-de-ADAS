@@ -8,7 +8,7 @@
 # Universidade Federal de Minas Gerais
 ########################################
 # CARRO REAL: segue o corredor de cones com o Stanley (camera), velocidade pelo PD + feedforward
-# e supervisor ADAS (ultrassom). Cada corrida grava car.csv, sonar.csv e lateral.csv.
+# e supervisor ADAS (ultrassom). Cada corrida grava car.csv, sonar.csv, lateral.csv e (com ARUCO) aruco.csv.
 #
 # O carro so esterca sozinho com a chave de DIRECAO do radio em AUTO (em RC o car.set_steer obedece ao radio).
 # A tracao deste arquivo (car.set_u) e sempre automatica, qualquer que seja a chave.
@@ -28,12 +28,13 @@
 #   [CAMERA]     altura, FOV, horizonte inicial              homografia pixel -> chao
 #   [CONES]      Lab, formato do cone, corredor              cones -> corredor (e, psi_e, c); arco de circulo (_circulo, _no_eixo)
 #   [MAPA]       atraso da camera, casamento, esquecimento   pose (giroscopio + odometro), mapa local de cones
-#   [QUADRO]     --                                          processa_quadro: um quadro da camera -> medida do corredor
+#   [ARUCO]      LADO_ARUCO, votacao                         (usados em [QUADRO]: _processa_aruco; fva_car/aruco.py)
+#   [QUADRO]     --                                          processa_quadro: um quadro da camera -> medida do corredor (+ ArUco)
 #   [DIRECAO]    Stanley, L_CARRO, BATENTE                   Stanley, previsao do corredor entre quadros
 #   [CAMINHO]    -- (numeros em fva_car/caminho.py)          CAMINHO = 'novo': fileiras de cones no lugar de visao, Stanley e velocidade
 #   [VIDEO]     taxas e cores do video                      quadro da GUI, gravacao do mp4 e dos quadros
 #   [THREAD]     --                                          thread de visao
-#   [LOGS]       TELEMETRIA_HZ                               car.csv, sonar.csv, lateral.csv, telemetria
+#   [LOGS]       TELEMETRIA_HZ                               car.csv, sonar.csv, lateral.csv, aruco.csv, telemetria
 #   [CORRIDA]    --                                          laco de controle e __main__
 #   [ESTADO]     _estado, _vdes_filt                         memoria compartilhada entre ciclos e threads
 
@@ -59,6 +60,8 @@ ADAS_ON        = False  # False = sem supervisor (SEGUREM o carro)
 EXIGE_DIRECAO_AUTO = False   # chave de DIRECAO do radio em RC (ou radio sem sinal: o car.py esterca -20 graus sozinho): o carro NAO anda e avisa na saida
 LARGADA_SONAR  = True   # [PROVAS 1 e 2] True = o carro so anda depois de o ultrassom VER o obstaculo da largada e ver ele SAIR (numeros em [PARTIDA], fva_car/largada.py, SPEC_LARGADA.md).
                         # Confira no console "LARGADA: ARMADO" antes de cada tentativa: sem isso o sonar nao esta vendo o obstaculo. False = anda ao ligar (como antes de 03/12)
+ARUCO          = True   # [PROVAS 1 e 2] le ArUco (DICT_5X5_100, IDs 0-4) e publica id confirmado, distancia e rumo em _estado['aruco'] e no aruco.csv.
+                        # NAO muda direcao nem velocidade (numeros em [ARUCO], fva_car/aruco.py, SPEC_ARUCO.md)
 
 # --- MAPA LOCAL DE CONES (numeros no bloco [MAPA])
 MAPA_CONES     = True  # True = os cones ja vistos ficam guardados no referencial do odometro (rumo pelo giroscopio) e o corredor e ajustado com eles: nao some quando so 1 cone esta a vista. Tambem corrige o atraso da camera (MAPA_ATRASO_CAMERA)
@@ -192,6 +195,18 @@ T_ARMA_LARGADA  = 1.0    # s -- obstaculo visto sem interrupcao por este tempo: 
 T_CONFIRMA_LARGADA = 0.3 # s -- (armado) livre sem interrupcao por este tempo: larga. Camada 3 (03/12): latencia p50 0,38 s; largada falsa 0% sem falha, pino preso e thread parada,
                          # 0,2% com 1% de sem-eco (limite de 95% da caixa parada: 0 falhas em ~300 pings). 0,5 s da 0% mas 0,58 s: decisao do dono pelo menor tempo esperado (0,40 x 0,58 s)
 IDADE_MAX_SONAR = 0.2    # s -- tentativa do sonar mais velha que isto = desconhecido. TEM de ser < T_CONFIRMA_LARGADA (o main recusa partir)
+
+########################################
+# PARAMETROS [ARUCO] leitura do ArUco (chave ARUCO). Verificacao: analise/verifica_aruco.py
+########################################
+LADO_ARUCO     = 0.05   # m -- lado do quadrado PRETO impresso. ESTIMADO nos videos de 30/10 (camada 2): enrolado nos cones 4,4-5,0 cm (5 corridas, 261 quadros;
+                        # tende a sair 3-6% baixo), nas caixas 8,8-9,4 cm (6 corridas). MECA o marcador na pista (regua) e troque: x% de erro aqui = x% na distancia
+IDS_ARUCO      = (0, 1, 2, 3, 4)   # 0 PARE; prova 1: 1 esquerda, 2 direita; prova 2: 1-4 = saida
+ARUCO_A_CADA   = 1      # roda a deteccao a cada N quadros da visao (2 se o Pi nao der conta: proc_ms no lateral.csv)
+N_CONFIRMA_ARUCO = 1    # quadros com o ID dentro da janela para confirmar. 1 = o menor N sem confirmacao errada (0 IDs falsos em 0-4 nos videos de 30/10 e em 60295 quadros
+                        # simulados) e o unico com P(confirmar) >= 99% a 0,5-0,9 m de lado com LADO 5 cm: N 1/2/3/4 = 100/100/96/90% (sim) e 0/27/35/44% das aparicoes
+                        # reais nunca confirmam. Um ID espurio que confirme e desempatado pela contagem de quadros (prova1.decide)
+T_JANELA_ARUCO = 1.0    # s (com N 1 nao pesa)
 
 ########################################
 # PARAMETROS [FUZZY] supervisor fuzzy (a chave SUPERVISOR esta em CHAVES)
@@ -1361,6 +1376,49 @@ def mede_cones_mapa(img, prevista, t_quadro):
 # CODIGO [QUADRO] um quadro da camera -> medida do corredor (a thread de visao chama processa_quadro)
 ########################################
 def processa_quadro(img, t_quadro):
+	# corredor primeiro (a medida nao espera o ArUco); o ArUco entra no proc_ms
+	medida = _processa_guia(img, t_quadro)
+	if ARUCO:
+		_processa_aruco(img, t_quadro)
+	return medida
+
+def _processa_aruco(img, t_quadro):
+	# thread da visao: detecta, mede e vota (fva_car/aruco.py). Erro aqui nunca derruba a visao; OpenCV sem cv2.aruco avisa uma vez e desliga so o ArUco
+	n = _estado['n_quadro_aruco'] = _estado.get('n_quadro_aruco', -1) + 1
+	if n % ARUCO_A_CADA or _estado.get('aruco_off'):
+		return
+	if 'aruco_mod' not in _estado:
+		try:
+			from fva_car import aruco as AR
+			det = AR.detector()
+		except (ImportError, AttributeError) as erro:
+			_estado['aruco_off'] = True
+			print(f"ARUCO DESLIGADO (OpenCV sem o modulo aruco?): {erro!r}", flush=True)
+			return
+		cam = AR.camera(RESOLUCAO, FOV_HORIZONTAL, LINHA_HORIZONTE, GUINADA_CAMERA)
+		_estado['aruco_mod'] = (AR, det, cam)
+		_estado['aruco_voto'] = AR.Votacao(N_CONFIRMA_ARUCO, T_JANELA_ARUCO, IDS_ARUCO)
+	try:
+		AR, det, cam = _estado['aruco_mod']
+		voto = _estado['aruco_voto']
+		medidas = [(i, AR.mede(c, cam, LADO_ARUCO, X_CAMERA), c.mean(0)) for i, c in AR.detecta(det, img, IDS_ARUCO)]
+		novos = voto.atualiza(t_quadro, [(i, med) for i, med, _ in medidas])
+		log = _estado.setdefault('aruco_log', [])
+		for i, (d, rumo, lado), (cx, cy) in medidas:
+			log.append((t_quadro, i, lado, d, rumo, cx, cy, int(voto.confirmado(i))))
+		_estado['aruco'] = voto.resumo()
+		for i in novos:
+			_, d, rumo, *_ = _estado['aruco'][i]
+			print(f"ARUCO: id {i} CONFIRMADO em t = {t_quadro:.2f} s a {d:.2f} m, rumo {np.degrees(rumo):+.0f} graus", flush=True)
+		if voto.conflito and not _estado.get('aruco_conflito'):
+			print(f"ARUCO: CONFLITO, dois ids de direcao confirmados: {sorted(i for i in voto.t_conf if 1 <= i <= 4)}", flush=True)
+		_estado['aruco_conflito'] = voto.conflito
+	except Exception as erro:   # nao usa _avisa_erro: a mensagem dele ("CAMINHO NOVO ... freando") seria falsa aqui
+		if _estado.get('erro_aruco') != repr(erro):
+			_estado['erro_aruco'] = repr(erro)
+			print(f"ARUCO, erro (a visao segue): {erro!r}", flush=True)
+
+def _processa_guia(img, t_quadro):
 	# mede o corredor perto da prevista (ou do zero, se faz tempo que nao ve) e guarda em _estado['linha']
 	if _novo():
 		return _quadro_novo(img, t_quadro)
@@ -1766,6 +1824,12 @@ def _salva_sonar(car, linhas):
 	np.savetxt(os.path.join(car.logfile, 'sonar.csv'), np.array(linhas, float).reshape(-1, 7), delimiter=',',
 	           header='t,d,valid,alvo,adas,status,largada', comments='', fmt='%.4f')
 
+def _salva_aruco(car):
+	# uma linha por deteccao: t_quadro [s], id, lado_px (maior lado, px), d [m] e rumo [rad, + = esquerda] do centro do marcador no eixo dianteiro,
+	# cx, cy [px], confirmado (0/1, ja contando este quadro)
+	np.savetxt(os.path.join(car.logfile, 'aruco.csv'), np.array(_estado.get('aruco_log', []), float).reshape(-1, 8), delimiter=',',
+	           header='t_quadro,id,lado_px,d,rumo,cx,cy,confirmado', comments='', fmt='%.4f')
+
 def _salva_lateral(car, linhas):
 	# t [s], t_quadro [s] (t - t_quadro = idade da medida), e_med e psi_e_med (a medida desse quadro),
 	# e e psi_e (o corredor previsto agora, que o Stanley usa) [m, rad], st [rad], sem_fita [m], busca (sempre 0: a busca da fita saiu em 01/12),
@@ -1827,7 +1891,8 @@ def _imprime_configuracao():
 	      f"Stanley (K {K_STANLEY}, K_SOFT {K_SOFT}, sinal {SINAL_DIRECAO:+.0f}, trim {TRIM_DIRECAO} graus), "
 	      f"acelerador max {ACELERADOR_MAX} graus, ADAS {'ligado' if ADAS_ON else 'DESLIGADO'}, "
 	      f"grava quadros {'sim' if GRAVA_QUADROS else 'nao'}, mp4 {'sim' if GRAVA_VIDEO else 'nao'}, supervisor {SUPERVISOR}, "
-	      f"mapa de cones {'LIGADO (atraso da camera ' + str(MAPA_ATRASO_CAMERA) + ' s)' if MAPA_CONES else 'desligado'}", flush=True)
+	      f"mapa de cones {'LIGADO (atraso da camera ' + str(MAPA_ATRASO_CAMERA) + ' s)' if MAPA_CONES else 'desligado'}, "
+	      f"ArUco {f'LIGADO (lado {LADO_ARUCO} m, N {N_CONFIRMA_ARUCO} em {T_JANELA_ARUCO} s, a cada {ARUCO_A_CADA} quadro)' if ARUCO else 'desligado'}", flush=True)
 	if _novo():
 		print("CAMINHO NOVO (fva_car/caminho.py): sem o mapa acima nem o supervisor; a velocidade e limitada pelo caminho a vista", flush=True)
 
@@ -1877,6 +1942,8 @@ def _salva_logs(car, sonar_log, lateral_log):
 		car.set_u(-1.0)   # o servos.py segue integrando o ultimo u enquanto os arquivos sao gravados (e o metodo novo grava mais): solta o acelerador antes
 	car.save()
 	_salva_sonar(car, sonar_log)
+	if ARUCO:
+		_salva_aruco(car)
 	if lateral_log:
 		_salva_lateral(car, lateral_log)
 	if _novo():
