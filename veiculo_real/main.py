@@ -57,13 +57,47 @@ EXIGE_GIRO_NOVO = False     # True = o metodo novo fica parado sem giroscopio (c
 # --- SEGURANCA
 ADAS_ON        = False  # False = sem supervisor (SEGUREM o carro)
 EXIGE_DIRECAO_AUTO = False   # chave de DIRECAO do radio em RC (ou radio sem sinal: o car.py esterca -20 graus sozinho): o carro NAO anda e avisa na saida
+LARGADA_SONAR  = True   # [PROVAS 1 e 2] True = o carro so anda depois de o ultrassom VER o obstaculo da largada e ver ele SAIR (numeros em [PARTIDA], fva_car/largada.py, SPEC_LARGADA.md).
+                        # Confira no console "LARGADA: ARMADO" antes de cada tentativa: sem isso o sonar nao esta vendo o obstaculo. False = anda ao ligar (como antes de 03/12)
 
 # --- MAPA LOCAL DE CONES (numeros no bloco [MAPA])
 MAPA_CONES     = True  # True = os cones ja vistos ficam guardados no referencial do odometro (rumo pelo giroscopio) e o corredor e ajustado com eles: nao some quando so 1 cone esta a vista. Tambem corrige o atraso da camera (MAPA_ATRASO_CAMERA)
+USA_GIRO       = False  # False = ignora o giroscopio MESMO PLUGADO (decisao de 01/12: com IMU o esterco oscila ~3x mais em 1-3 Hz). Antes desta chave o codigo usava a IMU sempre que ela respondia: as 4 corridas do colega de 01/12 a noite rodaram COM giroscopio
 FONTE_UNICA_MAPA = True  # (so vale com MAPA_CONES) True = o corredor sai SO do mapa (o quadro entra no mapa antes do ajuste, entao a informacao nova ja esta la); se o mapa falha, sem medida (a previsao segue). Sem troca entre mapa e quadro:
                          # a troca dava salto mediano de 16 cm e 13 graus (logs reais de 19 e 24/11). False = MAPA_PRIMEIRO decide a ordem e o outro e plano B. Replay de 14 corridas (26/11): ruido de e 3,0 -> 1,8 cm, p90 18,6 -> 10,0 cm, cobertura 81% igual
 REINICIA_MAPA  = 4       # (so vale com FONTE_UNICA_MAPA) quadros SEGUIDOS em que o quadro sozinho discorda do mapa (|de| > PORTAO_REINICIO_E ou |dpsi| > PORTAO_REINICIO_PSI, ou o mapa nao da corredor): o mapa esta errado, recomeca so com o quadro atual. 0 = nunca
 MAPA_PRIMEIRO  = True  # (so vale com MAPA_CONES e FONTE_UNICA_MAPA = False) True = o corredor sai primeiro dos cones do MAPA (com os de perto, que a camera nao ve) e o quadro sozinho e o plano B. False = quadro primeiro, mapa so de reserva (~4% dos quadros na simulacao). Sem vencedor claro com caos na deteccao (analise/sim_caos.py)
+AJUSTE_ROBUSTO = True  # [ESTIMATIVA 02/12] True = o ajuste das fileiras tira UM cone por vez (o pior) e reajusta ate todos ficarem a menos de JANELA_CONES. False = 2 passadas (a 1a com TODOS):
+                       # um falso positivo guardado no mapa (fora do campo, nunca sai por faltas) entortava a 1a passada (k livre), ela deixava < 3 cones e o mapa inteiro virava None
+JANELA_CRESCENTE = 2   # [CAMINHO 02/12] 0 = desligada | 1 = sempre | 2 = so SEM previsao (perdido ou parado). O arco unico so vale PERTO: ajusta primeiro os cones a menos de JANELA_PERTO m do eixo dianteiro
+                       # e acrescenta os mais longe so se caem a menos de JANELA_CONES desse arco. Na entrada do grampo o mapa tem 14-18 cones, metade do U e da outra perna: o ajuste com TODOS (tirando o pior
+                       # um a um) acabava na fileira da outra perna (s 4,2 m) ou em None, e o carro parado nunca saia (volta_a, sementes 2/10/11). 1 = sempre: volta +4 mas curva_dir/esq -7 (bancada, n = 24)
+PREVISTA_EXPIRA_T = 1.5   # [CAMINHO 02/12] s -- 0 = desligada. Sem medida ha mais que isto, a previsao deixa de valer (portao de cones e de medida), como ja deixava por D_SEM_FITA m andados:
+                       # PARADO, sem_fita nao cresce e uma previsao errada valia para sempre (volta_a semente 5: psi previsto -60 graus, verdade -15, 10 s parado). Com JANELA_CRESCENTE 2, bancada
+                       # (7 pistas, sementes 0-11 e 100-111): limpas 125 -> 132 de 168 (volta_a 9 -> 12, volta_b 8 -> 10, retorno 19 -> 20), zz e e da reta iguais. So a expiracao: 130; so a janela: 125.
+                       # Videos reais (4): cobertura +1 a +4 pontos com as duas (so a expiracao: +0 a +2). Nao testado no carro real
+FALTA_POR_PROJECAO = True  # [ESTIMATIVA 02/12] True = cone do mapa so ganha falta (MAPA_FALTAS) se o pe dele PROJETA dentro das linhas/colunas que a visao usa. False = faixa x 0,5-3 m e angulo 24 graus
+                           # medidos do EIXO DIANTEIRO: a camera esta 17,5 cm a frente e a linha 380 e x = 0,65 m, entao cone a 0,5-0,65 m ou na borda ganhava falta sem poder ser visto e o mapa apagava justo os de perto
+REINICIO_POR_CASAMENTO = True  # [ESTIMATIVA 02/12] (REINICIA_MAPA) "o mapa esta errado" = em REINICIA_MAPA quadros seguidos, menos da metade dos cones do quadro a x < REINICIO_X_PERTO (>= 3 deles)
+                           # casou com um cone do mapa (porta da AMZ: o quadro so vale se casa com os marcos). False = o e/psi do QUADRO SOZINHO, extrapolado ate x = 0, discorda do mapa (0,25 m / 15 graus):
+                           # na curva o quadro tem 3-5 cones a 1,7-3,2 m, k ~ 0, e erra e +0,6 a +0,7 m e psi -16 a -31 graus (verdade ~0) com o mapa certo a 1 cm: o reinicio trocava o mapa bom por ele
+PORTAO_CONES_PREVISTA = True  # [ESTIMATIVA 02/12] com previsao valida, so entram no ajuste os cones a menos de largura/2 + MAPA_PORTAO_E do centro PREVISTO (associacao com porta, antes do ajuste).
+                           # False = todos. No retorno o mapa guarda cones da OUTRA perna da pista (2-4 m ao lado): o ajuste escolhia aquele corredor (e 4 m, psi 70 graus de erro, previsao certa a 1 cm),
+                           # o portao depois do ajuste rejeitava 266 quadros seguidos e o carro parava (volta_a, semente 0)
+COR_ACUMULADA  = True  # [ESTIMATIVA 02/12] True = o casamento quadro-mapa ignora a cor e cada cone do mapa guarda a fracao de vezes em que foi visto verde (cor = maioria; Andresen 2020 e AMZ:
+                       # cor como contagem no tempo). False = so casa com a mesma cor: um quadro com a cor trocada criava um cone-fantasma da outra cor no mesmo lugar, que fora do campo nunca sai,
+                       # e o par verde+vermelho colado tirava o ajuste do corredor (volta_a semente 0: o carro parou 15 s numa curva com 14 cones no mapa e nenhuma medida)
+LADO_SO_APRENDIDO = True   # [ESTIMATIVA 02/12] True = corredor de UMA cor so vira medida depois que o lado das cores foi aprendido num quadro com as duas. False = antes disso supoe verde a esquerda:
+                           # na pista de hoje (verde a DIREITA) a 1a medida, so com vermelhos, saiu e = +1,20 m (verdade -0,06) e virou a previsao (hoje_reta semente 107)
+LADO_FIXO      = 1    # [REGRA DA PROVA 03/12] lado do VERDE: 1 = esquerda (regra: verde = limite esquerdo, vermelho = direito, sempre) | -1 = direita (pista de 01/12) |
+                     # 0 = aprende pelas cores (LADO_EVIDENCIA, LADO_SO_APRENDIDO; pista sem regra). Fixo: uma cor so ja vira medida desde o 1o quadro e o lado nunca inverte.
+                     # Bancada (7 pistas, sementes 0-11 e 100-111, verde a esquerda): 136 -> 137 limpas de 168. Rejeitar ajuste de duas cores com o verde a direita foi testado e saiu
+                     # (replay real: medidas 87 -> 54%; os videos antigos nao seguem a regra)
+LADO_EVIDENCIA = 20  # [PROPOSTA esp_lado 02/12] 0 = como era (o lado das cores = o do ULTIMO ajuste com as duas cores). > 0 = o lado e evidencia acumulada: cada ajuste de duas cores vota
+                     # com peso = cones da cor MENOS vista que o ajuste final encaixou, so se esse peso >= COR_MIN_CONES e a largura medida esta a menos de LADO_TOL_LARG da aprendida;
+                     # a soma fica limitada a +-LADO_EVIDENCIA (para virar, a evidencia contraria tem de vencer a acumulada). O 1o voto da corrida nao passa pelos filtros (lado aprendido tao cedo quanto antes).
+                     # Bancada hoje_dir sem 105: UM verde falso (o robusto tirou os outros verdes, nv 1 contra 5 vermelhos, largura 0,55 contra 1,16) invertia o lado e o carro parou: agora 12/12.
+                     # Dados reais (4 videos de 30/10): inversoes do lado 0/4/23/2 -> 0/0/0/0, cobertura e saltos iguais. Sem o filtro de largura: 4 inversoes na 100205. Limite 5, 20 ou 1e9: mesmo resultado
 CAMERA_ULTIMO_QUADRO = False  # True = uma thread da camera esvazia a fila do V4L2 e a visao pega sempre o quadro mais recente, carimbado quando ele CHEGOU (car.get_image_t). False = cap.read() com a fila cheia (carimbo = antes do read; idade do quadro 30-200 ms, variavel). Com True a compensacao vale ATRASO_SEM_FILA, nao MAPA_ATRASO_CAMERA. Nao testado no carro real (19/11)
 
 # --- SUPERVISAO (cada medida vira a previsao; parada por D_SEM_FITA e T_SEM_FITA no 'nitido')
@@ -150,6 +184,14 @@ V_FOLGA        = 0.35   # m/s -- folga do teto acima do vdes (com G 0,09 o carro
 T_PAUSA        = 0.5    # s -- caminho perdido ate aqui: segura o acelerador e a referencia (u = 0)
 T_PARA         = 2.0    # s -- caminho perdido por mais que isto: parada de verdade (u = -1 ate 0, lei zerada). ADAS: parada de verdade na hora
 PISO_MARGEM    = 1.5    # graus -- na pausa o acelerador baixa so ate limiar aprendido - isto (abaixo do limiar o motor nao empurra: o carro desacelera igual, e o retorno leva ~0,5 s e nao 3 s)
+# largada pelo ultrassom (chave LARGADA_SONAR). Verificacao: analise/verifica_largada.py
+D_OBSTACULO_LARGADA = 0.10   # m -- distancia do obstaculo da largada (ajuste no dia da prova)
+FOLGA_OBSTACULO = 0.10   # m -- leitura valida ate D_OBSTACULO_LARGADA + isto = obstaculo
+D_LIVRE_LARGADA = 0.40   # m -- leitura valida alem disto (ou sem eco) = livre; entre os dois = desconhecido (histerese)
+T_ARMA_LARGADA  = 1.0    # s -- obstaculo visto sem interrupcao por este tempo: arma
+T_CONFIRMA_LARGADA = 0.3 # s -- (armado) livre sem interrupcao por este tempo: larga. Camada 3 (03/12): latencia p50 0,38 s; largada falsa 0% sem falha, pino preso e thread parada,
+                         # 0,2% com 1% de sem-eco (limite de 95% da caixa parada: 0 falhas em ~300 pings). 0,5 s da 0% mas 0,58 s: decisao do dono pelo menor tempo esperado (0,40 x 0,58 s)
+IDADE_MAX_SONAR = 0.2    # s -- tentativa do sonar mais velha que isto = desconhecido. TEM de ser < T_CONFIRMA_LARGADA (o main recusa partir)
 
 ########################################
 # PARAMETROS [FUZZY] supervisor fuzzy (a chave SUPERVISOR esta em CHAVES)
@@ -206,6 +248,7 @@ CONE_VALE_MAX  = 0.6    # perfil de largura abaixo disto do menor pico entre 2 p
 CONE_VALE_PX   = 4      # pixels -- vale do contorno de cima entre 2 apices, abaixo dos dois: tambem sao 2 cones
 X_MAX_CONES    = 5.0    # m -- cone mais longe que isto nao entra
 JANELA_CONES   = 0.25   # m -- cone a mais que isto das fileiras ajustadas e descartado (falso positivo, cor trocada)
+JANELA_PERTO   = (2.0, 2.5, 3.0, 4.0, 6.0)   # m -- (JANELA_CRESCENTE) raios do 1o ajuste, do menor ao maior: o 1o que da corredor e o arco de perto. A outra perna do grampo fica a ~2 m de lado (R 1,6)
 CONE_MIN_PONTOS = 3     # cones minimos para medir
 CONE_MIN_TRECHO = 0.8   # m -- os cones tem que cobrir este trecho em x: 3 ou 4 cones juntos dao inclinacao absurda (visto nos quadros reais)
 C_MAX          = 0.6    # 1/m -- teto da meia curvatura medida (raio de 0,8 m)
@@ -217,9 +260,17 @@ PORTAO_REINICIO_E = 0.25               # m -- (REINICIA_MAPA) o quadro sozinho "
 PORTAO_REINICIO_PSI = np.deg2rad(15.0) # rad -- ...ou acima disto
 LARGURA_CORREDOR = 1.2  # m -- so usado com UMA fileira visivel, ate medir a largura das duas
 LARGURA_FILTRO = 0.2    # 0 a 1 -- quanto cada medida nova pesa na largura
+LADO_TOL_LARG  = 0.4    # m -- (so com LADO_EVIDENCIA) ajuste de duas cores com largura mais longe que isto da aprendida nao vota no lado (reais de 30/10: a maioria dos votos errados tinha 0,01-0,73 ou 2,6-2,9 m)
 PESO_P         = 0.3    # a priori da inclinacao do corredor (p perto da prevista pelo odometro); 0 = so os cones. Pesa contra os cones (peso 1/x^2 cada)
 PESO_S         = 1.0    # a priori da posicao do centro (media dos dois s perto da prevista); 0 = so os cones. Simulado: cone desalinhado 6 cm na reta, RMS 6,8 -> 2,0 cm
 K_PRIOR_MAX    = 0.05   # 1/m -- os a priori (PESO_P, PESO_S) so valem com a curvatura prevista menor que isto (raio > 20 m): na curva com cones faltando a previsao entorta o ajuste e ele descarta cones bons (simulado)
+PERDA_CURVA    = True   # [02/12] sem medida nova, a previsao do corredor curva com a curvatura que o carro EXECUTAVA (k_mem) e anda com o esterco EFETIVO (G_ESTERCO do comandado, SEM_GIRO_TAU s atras).
+                        # False = c da ultima medida (~0 na curva: CURVA_PRIOR_ZERO) e esterco comandado agora com ganho 1: a previsao errava psi 25-40 graus para fora e o pp desfazia a curva.
+                        # Bancada (sementes 200-211, 0,7 m/s, com as chaves [ESTIMATIVA 02/12]): curva_dir 2 -> 9/12, retorno 1 -> 7/12, hoje_* sem perda. Nao testado no carro real
+PERDA_S_FRESCA = 0.15   # m -- medida com menos que isto andado e "fresca": so ai k_mem aprende
+PERDA_TAU_K    = 0.3    # s -- filtro de k_mem
+PERDA_V_MIN    = 0.45   # m/s -- teto de velocidade perdido numa curva (|k_mem| > PERDA_K_VEL). 0 = sem teto: mais rapido (hoje_dir a 1,0 m/s 16,3 -> 14,7 s) mas menos limpo nas curvas (28 -> 24 de 48)
+PERDA_K_VEL    = 0.3    # 1/m -- 0,45 deixaria hoje_dir a 1,0 m/s mais rapido, mas curva_dir cai 28 -> 19 de 36
 _C = np.arange(256) / 255.0
 _LINEAR = np.where(_C <= 0.04045, _C / 12.92, ((_C + 0.055) / 1.055) ** 2.4).astype(np.float32)   # sRGB -> linear, por tabela
 
@@ -240,12 +291,17 @@ MAPA_FALTAS    = 6         # quadros seguidos em que o cone devia estar a vista 
 MAPA_VISIVEL_X = (0.5, 3.0)   # m -- faixa em que a falta de um cone conta
 MAPA_VISIVEL_ANG = np.deg2rad(24.0)   # rad -- metade do campo (FOV_HORIZONTAL / 2 = 30) com folga
 MAPA_X_MIN     = 0.2     # m -- cone do mapa mais perto que isto do eixo dianteiro nao entra no ajuste (a camera nao ve abaixo de ~1,2 m: sao cones guardados). -0,3 melhora so a leitura crua (analise/leitura_caos.py); em malha fechada com caos na deteccao piora (analise/sim_caos.py: nivel 1, 3/8 falhas contra 0/8)
-SEM_GIRO_G     = 0.0     # [PROPOSTA, SEM IMU] 0 = desligada (usa car.w). >0: sem giroscopio o rumo do mapa integra w = SEM_GIRO_G * v/L * tan(esterco de SEM_GIRO_TAU s atras)
+SEM_GIRO_G     = 0.70    # [SEM IMU; ligado em 02/12, era 0] 0 = usa car.w (= v/L*tan(esterco COMANDADO AGORA), ganho 1). >0: sem giroscopio o rumo do mapa integra w = SEM_GIRO_G * v/L * tan(esterco de SEM_GIRO_TAU s atras).
+                         # 0,70 = G_ESTERCO medido com giroscopio (23/11); 0,3 s = atraso medido. Simulador (curva_dir, 6 corridas): o rumo do mapa errava 18-32 graus em 3 s na curva com car.w e 2-4 graus com isto,
+                         # e os cones guardados giravam junto (0,7-1 m de lado a 2 m). Se a direcao do carro mudar (ganho/atraso), remedir
 SEM_GIRO_TAU   = 0.3     # s -- atraso do esterco (medido 0,30-0,36 s)
 COR_MIN_CONES  = 2      # [PROPOSTA agente3, 1/12] 0 = desligada. Uma cor so vira fileira com >= este numero de cones; com menos, o corredor sai da OUTRA cor + a largura aprendida, e lado/largura nao sao aprendidos nesse quadro (cone solto, falso positivo ou um verde distante, virava fileira e girava lado e largura)
 CONSENSO_MAPA  = True   # [PROPOSTA] True = o portao contra a previsao (MAPA_PORTAO_E/PSI) so descarta a medida do mapa se o quadro SOZINHO nao concorda com ela (PORTAO_REINICIO_*): dois estimadores independentes que concordam valem mais que a previsao do corredor antigo
 E_MAX_PERDIDO  = 1.5     # [PROPOSTA] 0 = desligada. |e| maximo aceito quando a previsao ja expirou (sem_fita >= D_SEM_FITA): perdido, nao ha referencia para comparar, e o E_MAX_CONES fixo trava o carro para sempre (parado nada muda)
-MAPA_MAX_CONES = 40       # cones guardados no mapa (nunca deve chegar a isto num corredor: guarda os mais perto)
+MAPA_X_MAX_AJUSTE = 5.0  # m -- cones do mapa mais longe que isto nao entram no ajuste do corredor (a curvatura do limite de velocidade continua com todos)
+REINICIO_X_PERTO = 3.0   # m -- (REINICIO_POR_CASAMENTO) so os cones do quadro mais perto que isto julgam o mapa (os de 3-5 m podem ser novos de verdade)
+MARGEM_FALTA_PX = 30     # px -- (FALTA_POR_PROJECAO) cone a menos disto da borda lateral da imagem nao ganha falta (detecao ruim na borda)
+MAPA_MAX_CONES = 40      # cones guardados no mapa (nunca deve chegar a isto num corredor: guarda os mais perto)
 
 ########################################
 # PARAMETROS [DIRECAO] Stanley
@@ -516,6 +572,8 @@ def _alvo_velocidade(car):
 	v_alvo = V_REF - queda_max * fracao_esterco
 	if VEL_POR_CURVATURA and not _novo():   # (no metodo novo o limite de curva vem do caminho: Leitura.v_max) a curvatura MEDIDA a frente avisa antes do esterco (que chega ~0,5 s depois): v^2 * kappa <= A_LAT_CURVA, com piso em V_CURVA
 		v_alvo = min(v_alvo, max(np.sqrt(A_LAT_CURVA / max(_kappa_frente(car), 1e-3)), V_CURVA))
+	if PERDA_CURVA and PERDA_V_MIN and _estado.get('sem_fita', 0.0) >= PERDA_S_FRESCA and abs(_estado.get('k_mem', 0.0)) > PERDA_K_VEL:   # perdido numa curva: devagar
+		v_alvo = min(v_alvo, PERDA_V_MIN)
 	return v_alvo
 
 def _rampa_referencia(car, v_alvo):
@@ -587,10 +645,33 @@ def _fator_supervisor(car):
 ########################################
 # CODIGO [CONTROLE] control_func: o ciclo de controle; chama [VELOCIDADE], [FUZZY], [ADAS]
 ########################################
+def _largada_liberada(car):
+	# [LARGADA] regulamento das provas 1 e 2: so anda depois de ver o obstaculo e ver ele sair. Roda a cada ciclo (antes da trava do radio: o cronometro nao para)
+	if not LARGADA_SONAR:
+		return True
+	from fva_car import largada as LG   # aqui, como o caminho: um fva_car antigo no carro so cai com a chave ligada
+	if 'largada' not in _estado:
+		if IDADE_MAX_SONAR >= T_CONFIRMA_LARGADA:
+			raise ValueError(f'IDADE_MAX_SONAR ({IDADE_MAX_SONAR}) tem de ser < T_CONFIRMA_LARGADA ({T_CONFIRMA_LARGADA}): thread do sonar parada largaria sozinha')
+		print(f"LARGADA: ESPERA (obstaculo a D_OBSTACULO_LARGADA = {D_OBSTACULO_LARGADA:.2f} m)", flush=True)
+	e = _estado.get('largada', LG.INICIO)
+	(d, valido), (status, idade) = _estado.get('sonar', (4.0, False)), _estado.get('sonar_status', ('INIT', 0.0))
+	if e.fase != LG.LARGOU:
+		classe = LG.classifica(d, valido, status, idade, D_OBSTACULO_LARGADA, FOLGA_OBSTACULO, D_LIVRE_LARGADA, IDADE_MAX_SONAR)
+		novo = LG.passo(e, classe, car.t, T_ARMA_LARGADA, T_CONFIRMA_LARGADA)
+		if novo.fase != e.fase:
+			print(f"LARGADA: {LG.NOMES[novo.fase]} em t = {car.t:.2f} s (sonar {d:.2f} m, {status})", flush=True)
+			if novo.fase == LG.LARGOU:
+				_estado['t_largada'] = car.t
+		e = novo
+	_estado['largada'] = e
+	_estado['largada_cod'] = (LG.codigo_status(status), e.fase)
+	return e.fase == LG.LARGOU
+
 def control_func(car):
-	if EXIGE_DIRECAO_AUTO and not _direcao_em_auto(car):   # o car.set_steer esta obedecendo ao radio: nao anda
+	if not _largada_liberada(car) or (EXIGE_DIRECAO_AUTO and not _direcao_em_auto(car)):   # largada nao liberada, ou o car.set_steer obedece ao radio: nao anda
 		_zera_lei()
-		_estado['vdes'], _estado['t_vdes'] = 0.0, car.t   # a rampa recomeca do zero quando a chave voltar para AUTO
+		_estado['vdes'], _estado['t_vdes'] = 0.0, car.t   # a rampa recomeca do zero quando a trava soltar
 		car.vref = 0.0
 		car.set_u(-1.0)
 		return
@@ -982,6 +1063,31 @@ def _fora_das_fileiras(x, y, verde, ajuste):
 	return _distancia((s, p, k), x, y)
 
 def ajusta_corredor(x, y, verde, k_fixo, previsto=None, peso_k=None):
+	if not (JANELA_CRESCENTE == 1 or (JANELA_CRESCENTE == 2 and previsto is None)):
+		return _ajusta_corredor(x, y, verde, k_fixo, previsto, peso_k)
+	# [JANELA_CRESCENTE] arco de perto (o 1o raio de JANELA_PERTO que da corredor), depois os cones mais longe, do mais perto ao mais longe, um a um: so entra
+	# o que cai a menos de JANELA_CONES do arco atual e continua cabendo depois de reajustar. O U do grampo e a outra perna da pista nao entortam o arco de perto
+	d = np.hypot(x, y)
+	for r in JANELA_PERTO:
+		dentro = d < r
+		ajuste = _ajusta_corredor(x[dentro], y[dentro], verde[dentro], k_fixo, previsto, peso_k)
+		if ajuste is not None:
+			break
+	else:
+		return None
+	usa = dentro.copy()
+	for i in np.flatnonzero(~dentro)[np.argsort(d[~dentro])]:
+		if (ajuste[0] is None and verde[i]) or (ajuste[1] is None and not verde[i]) or _fora_das_fileiras(x[i:i + 1], y[i:i + 1], verde[i:i + 1], ajuste)[0] >= JANELA_CONES:
+			continue   # cor que o arco de perto nao tem (sem s para ela), ou longe dele
+		usa[i] = True
+		novo = _ajusta_fileiras(x[usa], y[usa], verde[usa], k_fixo, previsto, peso_k)
+		if novo is None or (_fora_das_fileiras(x[usa], y[usa], verde[usa], novo) >= JANELA_CONES).any():
+			usa[i] = False   # so cabe entortando o arco: fica de fora
+			continue
+		ajuste = novo
+	return ajuste
+
+def _ajusta_corredor(x, y, verde, k_fixo, previsto=None, peso_k=None):
 	# duas passadas: a segunda sem os cones longe das fileiras (cone de outro corredor, mancha verde no chao). None se nao ha cones
 	if COR_MIN_CONES:   # [PROPOSTA] cor com poucos cones nao e fileira: sai do ajuste (a outra cor, se tem cones de sobra, segura sozinha)
 		nv, nr = int(np.count_nonzero(verde)), int(np.count_nonzero(~verde))
@@ -990,6 +1096,17 @@ def ajusta_corredor(x, y, verde, k_fixo, previsto=None, peso_k=None):
 		elif 0 < nr < COR_MIN_CONES and nv >= CONE_MIN_PONTOS:
 			x, y, verde = x[verde], y[verde], verde[verde]
 	usa = np.ones(len(x), bool)
+	if AJUSTE_ROBUSTO:   # tira UM cone por vez (o mais longe da sua fileira) e reajusta, ate todos caberem na JANELA_CONES
+		while np.count_nonzero(usa) >= CONE_MIN_PONTOS and np.ptp(x[usa]) >= CONE_MIN_TRECHO:
+			ajuste = _ajusta_fileiras(x[usa], y[usa], verde[usa], k_fixo, previsto, peso_k)
+			if ajuste is None:
+				return None
+			d = np.where(usa, _fora_das_fileiras(x, y, verde, ajuste), -1.0)
+			pior = int(np.argmax(d))
+			if d[pior] < JANELA_CONES:
+				return ajuste
+			usa[pior] = False
+		return None
 	for _ in range(2):
 		if np.count_nonzero(usa) < CONE_MIN_PONTOS or np.ptp(x[usa]) < CONE_MIN_TRECHO:
 			return None
@@ -999,17 +1116,28 @@ def ajusta_corredor(x, y, verde, k_fixo, previsto=None, peso_k=None):
 		usa = _fora_das_fileiras(x, y, verde, ajuste) < JANELA_CONES
 	return ajuste if np.count_nonzero(usa) >= CONE_MIN_PONTOS and np.ptp(x[usa]) >= CONE_MIN_TRECHO else None
 
-def _arco_do_meio(ajuste):
+def _arco_do_meio(ajuste, peso=1.0):
 	# ((s, p, k) do centro, largura medida ou None). O lado de cada cor sai do ajuste (s_verde > s_vermelho: verde a esquerda) e fica
 	# guardado. Com uma cor so: centro a meia largura (a ultima medida) dela, para o lado onde essa cor esteve da ultima vez
+	# LADO_EVIDENCIA: o lado e a soma dos votos (peso = cones da cor menos vista) dos ajustes de duas cores com largura compativel, limitada a +-LADO_EVIDENCIA
 	# Fileiras CONCENTRICAS (mesmos p, k; s diferente): raio rho = (1/2k)*q, q = sqrt(1 + p^2 - 4*k*s). O centro tem o raio MEDIO, nao o s medio: a media dos s
 	# erra k*ds^2/(q_v+q_r)^2 (7 cm a R 2,5 m, corredor de 1,2 m; analise/leitura_local.py). Formas estaveis em k -> 0 (viram a media / a meia largura).
 	s_verde, s_vermelho, p, k = ajuste
 	q = lambda s: np.sqrt(max(1.0 + p * p - 4.0 * k * s, 1e-6))
 	if s_verde is not None and s_vermelho is not None:
-		_estado['verde_esquerda'] = bool(s_verde > s_vermelho)
 		qv, qr = q(s_verde), q(s_vermelho)
-		return ((s_verde + s_vermelho) / 2.0 + k * (s_verde - s_vermelho) ** 2 / (qv + qr) ** 2, p, k), 2.0 * abs(s_verde - s_vermelho) / (qv + qr)
+		largura = 2.0 * abs(s_verde - s_vermelho) / (qv + qr)
+		if LADO_FIXO:
+			_estado['verde_esquerda'] = LADO_FIXO > 0
+		elif not LADO_EVIDENCIA:
+			_estado['verde_esquerda'] = bool(s_verde > s_vermelho)
+		elif 'verde_esquerda' not in _estado or (peso >= COR_MIN_CONES and abs(largura - _estado.get('largura', LARGURA_CORREDOR)) < LADO_TOL_LARG):
+			peso = max(peso, 1.0)
+			ev = float(np.clip(_estado.get('lado_ev', 0.0) + (peso if s_verde > s_vermelho else -peso), -LADO_EVIDENCIA, LADO_EVIDENCIA))
+			_estado['lado_ev'] = ev
+			if ev != 0.0:
+				_estado['verde_esquerda'] = ev > 0.0
+		return ((s_verde + s_vermelho) / 2.0 + k * (s_verde - s_vermelho) ** 2 / (qv + qr) ** 2, p, k), largura
 	largura = _estado.get('largura', LARGURA_CORREDOR)
 	s_um = s_verde if s_verde is not None else s_vermelho
 	sinal = 1.0 if (s_verde is not None) == _estado.get('verde_esquerda', True) else -1.0   # +1: o centro tem s MENOR que o da fileira vista
@@ -1025,7 +1153,7 @@ def _curva_a_frente(x, y, verde):
 	# Na reta esta pode ver arco falso: o erro e frear a toa (mais devagar), nao bater
 	if not (VEL_POR_CURVATURA or FF_CURVATURA or ANTECIPA_DIRECAO) or len(x) < CONE_MIN_CURVA or np.ptp(x) < TRECHO_CONES:
 		return   # poucos cones (dentro da curva): a curvatura nao e medida, fica a ultima
-	ajuste = ajusta_corredor(x, y, verde, 0.0, None, PESO_K_FRENTE)
+	ajuste = _ajusta_corredor(x, y, verde, 0.0, None, PESO_K_FRENTE)   # todos os cones, sem JANELA_CRESCENTE: esta e a curvatura da curva que VEM
 	if ajuste is not None:
 		_estado['k_frente'] = float(np.clip(2.0 * ajuste[3], -2.0 * C_MAX, 2.0 * C_MAX))   # com sinal: + = curva a esquerda
 
@@ -1041,10 +1169,22 @@ def _corredor_dos_cones(x, y, verde, prevista, cones):
 	# o corredor dos cones (x, y no eixo dianteiro; verde = cor) e as mesmas checagens, para o quadro sozinho ou para o mapa. cones = so o desenho
 	previsto = _circulo(*prevista) if prevista is not None else None   # (s, p, k) do centro, pela previsao do odometro
 	k_prior = 0.0 if (CURVA_PRIOR_ZERO or previsto is None) else previsto[2]
+	if PORTAO_CONES_PREVISTA and previsto is not None:   # so cones que podem ser das fileiras do corredor previsto entram no ajuste
+		perto = _distancia(previsto, x, y) < _estado.get('largura', LARGURA_CORREDOR) / 2.0 + MAPA_PORTAO_E
+		if (verde[perto].any() or not verde.any()) and ((~verde[perto]).any() or verde.all()):   # nunca tira uma COR inteira: com a previsao do lado errado isso travava nele
+			x, y, verde = x[perto], y[perto], verde[perto]
 	ajuste = ajusta_corredor(x, y, verde, k_prior, previsto)
 	if ajuste is None:
 		return None
-	arco, largura = _arco_do_meio(ajuste)
+	if LADO_FIXO:
+		_estado['verde_esquerda'] = LADO_FIXO > 0
+	peso = 1.0
+	if LADO_EVIDENCIA and ajuste[0] is not None and ajuste[1] is not None:   # o voto deste ajuste no lado = cones da cor MENOS vista que o ajuste FINAL encaixou
+		dentro = _fora_das_fileiras(x, y, verde, ajuste) < JANELA_CONES      # (o robusto tira cones DEPOIS do COR_MIN_CONES: um verde falso sozinho virava a fileira verde)
+		peso = float(min(np.count_nonzero(dentro & verde), np.count_nonzero(dentro & ~verde)))
+	if LADO_SO_APRENDIDO and (ajuste[0] is None or ajuste[1] is None) and 'verde_esquerda' not in _estado:
+		return None   # uma cor so e o lado dela ainda nao foi visto: o centro pode estar dos dois lados
+	arco, largura = _arco_do_meio(ajuste, peso)
 	if largura is not None and not 0.4 < largura < 2.5:   # cone de outro corredor ou falso positivo: nao e o corredor
 		return None
 	e, psi, c = _no_eixo(*arco)
@@ -1066,6 +1206,10 @@ def _pontos_relativos():
 ########################################
 _trava_pose = threading.Lock()
 
+def _w_giro(car):
+	# velocidade de guinada do giroscopio [rad/s, sem tirar o vies]; nan sem IMU ou com USA_GIRO = False
+	return getattr(car, 'w_imu', np.nan) if USA_GIRO else np.nan
+
 def _atualiza_pose(car):
 	# pose do eixo dianteiro no referencial da partida, uma vez por ciclo. Rumo: giroscopio menos o vies medido parado (sem giroscopio: o w do car.py);
 	# distancia: odometro. O historico (t, rumo, x, y) deixa a visao pedir a pose do instante em que o quadro foi captado
@@ -1078,7 +1222,7 @@ def _atualiza_pose(car):
 			_estado['saltos'] = _estado.get('saltos', 0) + 1
 			print(f"CAMINHO NOVO: ciclo de {dt:.2f} s, mapa descartado (t = {car.t:.1f} s)", flush=True)
 		return
-	w_giro = getattr(car, 'w_imu', np.nan)
+	w_giro = _w_giro(car)
 	if np.isfinite(w_giro):
 		if abs(car.v) < 0.02 and abs(w_giro - p['bias']) < MAPA_BIAS_MAX:   # parado E sem girar: carro girado na mao nao e vies
 			p['bias'] += MAPA_BIAS_ALFA * (w_giro - p['bias'])
@@ -1121,9 +1265,11 @@ def _mapa_integra(x, y, verde, pose):
 	obs = np.column_stack([xf + np.cos(th) * x - np.sin(th) * y, yf + np.sin(th) * x + np.cos(th) * y]) if len(x) else np.zeros((0, 2))
 	cor_m, cor_o = mapa[:, 2] > 0.5, np.asarray(verde, bool)
 	dist = np.hypot(obs[:, None, 0] - mapa[None, :, 0], obs[:, None, 1] - mapa[None, :, 1])
-	dist[cor_o[:, None] != cor_m[None, :]] = np.inf
+	if not COR_ACUMULADA:
+		dist[cor_o[:, None] != cor_m[None, :]] = np.inf
 	porta = MAPA_RAIO + MAPA_RAIO_X2 * np.asarray(x, float) ** 2
 	casou_obs, casou_mapa = np.zeros(len(obs), bool), np.zeros(len(mapa), bool)
+	_estado['mapa_casou'] = casou_obs
 	_estado['mapa_res'] = residuos = []   # distancia de cada cone casado ao do mapa: mede o quanto a pose (rumo, atraso) bate (analise/replay_mapa.py)
 	while dist.size and np.isfinite(dist).any():   # casamento um a um, o par mais proximo primeiro
 		i, j = np.unravel_index(np.argmin(dist), dist.shape)
@@ -1132,11 +1278,18 @@ def _mapa_integra(x, y, verde, pose):
 		residuos.append(float(dist[i, j]))
 		w = 1.0 / max(float(x[i]), 0.5) ** 2
 		mapa[j, :2] = (mapa[j, :2] * mapa[j, 3] + obs[i] * w) / (mapa[j, 3] + w)
+		if COR_ACUMULADA:   # coluna 2 = fracao (ponderada) das vezes em que o cone foi visto verde; cor = maioria (> 0,5)
+			mapa[j, 2] = (mapa[j, 2] * mapa[j, 3] + float(cor_o[i]) * w) / (mapa[j, 3] + w)
 		mapa[j, 3], mapa[j, 4] = min(mapa[j, 3] + w, MAPA_W_MAX), 0.0
 		casou_obs[i], casou_mapa[j] = True, True
 		dist[i, :], dist[:, j] = np.inf, np.inf
 	xm, ym = _mapa_no_carro(mapa, pose)
-	devia_ver = (xm >= MAPA_VISIVEL_X[0]) & (xm <= MAPA_VISIVEL_X[1]) & (np.abs(np.arctan2(ym, np.maximum(xm, 1e-3))) < MAPA_VISIVEL_ANG)
+	if FALTA_POR_PROJECAO:   # o pe do cone cai DENTRO da faixa da imagem que a visao usa (com margem): so ai nao ver e evidencia de que ele nao existe
+		u, v, z = np.linalg.inv(H_CHAO) @ np.vstack([xm, ym, np.ones(len(xm))])
+		u, v = u / np.where(np.abs(z) > 1e-9, z, 1e-9), v / np.where(np.abs(z) > 1e-9, z, 1e-9)
+		devia_ver = (xm > X_CAMERA + 0.1) & (xm <= MAPA_VISIVEL_X[1]) & (u > MARGEM_FALTA_PX) & (u < RESOLUCAO[0] - MARGEM_FALTA_PX) & (v < CONE_LINHAS[1] - 3)
+	else:
+		devia_ver = (xm >= MAPA_VISIVEL_X[0]) & (xm <= MAPA_VISIVEL_X[1]) & (np.abs(np.arctan2(ym, np.maximum(xm, 1e-3))) < MAPA_VISIVEL_ANG)
 	mapa[~casou_mapa & devia_ver, 4] += 1.0
 	novos = [[*obs[i], float(cor_o[i]), 1.0 / max(float(x[i]), 0.5) ** 2, 0.0] for i in np.flatnonzero(~casou_obs)]
 	mapa = np.vstack([mapa] + ([np.array(novos)] if novos else []))
@@ -1167,7 +1320,8 @@ def mede_cones_mapa(img, prevista, t_quadro):
 		return _corredor_dos_cones(x, y, verde, prevista, cones)
 
 	def do_mapa():
-		medida = _corredor_dos_cones(xm[vistos], ym[vistos], _estado['mapa'][vistos, 2] > 0.5, prevista, cones)
+		usa = vistos & (xm < MAPA_X_MAX_AJUSTE)
+		medida = _corredor_dos_cones(xm[usa], ym[usa], _estado['mapa'][usa, 2] > 0.5, prevista, cones)
 		if medida is not None and prevista is not None and (abs(medida[0] - prevista[0]) > MAPA_PORTAO_E or abs(medida[1] - prevista[1]) > MAPA_PORTAO_PSI):
 			if CONSENSO_MAPA:   # [PROPOSTA] o quadro sozinho (sem previsao) concorda com o mapa: a previsao e que esta velha
 				q = _corredor_dos_cones(x, y, verde, None, cones)
@@ -1178,8 +1332,13 @@ def mede_cones_mapa(img, prevista, t_quadro):
 	if FONTE_UNICA_MAPA:
 		medida = do_mapa()
 		if REINICIA_MAPA:   # o quadro sozinho (sem previsao) so vigia o mapa: insistindo em discordar, o mapa e que esta errado e recomeca deste quadro
-			q = _corredor_dos_cones(x, y, verde, None, cones)
-			discorda = q is not None and (medida is None or abs(q[0] - medida[0]) > PORTAO_REINICIO_E or abs(q[1] - medida[1]) > PORTAO_REINICIO_PSI)
+			if REINICIO_POR_CASAMENTO:   # o mapa esta errado se os cones de PERTO do quadro nao casam com os do mapa (compara nos CONES, nao no e/psi extrapolado ate x = 0)
+				perto = x < REINICIO_X_PERTO
+				casou = _estado.get('mapa_casou', np.zeros(len(x), bool))
+				discorda = np.count_nonzero(perto) >= CONE_MIN_PONTOS and np.count_nonzero(casou & perto) < 0.5 * np.count_nonzero(perto)
+			else:
+				q = _corredor_dos_cones(x, y, verde, None, cones)
+				discorda = q is not None and (medida is None or abs(q[0] - medida[0]) > PORTAO_REINICIO_E or abs(q[1] - medida[1]) > PORTAO_REINICIO_PSI)
 			_estado['n_discorda'] = _estado.get('n_discorda', 0) + 1 if discorda else 0
 			if _estado['n_discorda'] >= REINICIA_MAPA:
 				_estado['mapa'] = np.zeros((0, 5))
@@ -1187,7 +1346,7 @@ def mede_cones_mapa(img, prevista, t_quadro):
 				_estado['n_discorda'] = 0
 				_estado['n_reinicios'] = _estado.get('n_reinicios', 0) + 1
 				_estado['fonte_mapa'] = 0
-				return q
+				return _corredor_dos_cones(x, y, verde, None, cones) if REINICIO_POR_CASAMENTO else q
 		_estado['fonte_mapa'] = 1 if medida is not None else 0
 		return medida
 	for fonte, mede in (((1, do_mapa), (0, do_quadro)) if MAPA_PRIMEIRO else ((0, do_quadro), (1, do_mapa))):
@@ -1207,6 +1366,8 @@ def processa_quadro(img, t_quadro):
 		return _quadro_novo(img, t_quadro)
 	_estado['t_img'] = t_quadro   # so para o painel BEV: o mapa tem de ser desenhado na pose em que o quadro foi captado, nao na de agora
 	recente = _estado.get('visto') and _estado.get('sem_fita', 0.0) < D_SEM_FITA
+	if recente and PREVISTA_EXPIRA_T and t_quadro - _estado['linha'][0] > PREVISTA_EXPIRA_T:   # parado o sem_fita nao cresce: a previsao tambem vence pelo tempo
+		recente = False
 	medida = mede_guia(img, _estado.get('fita') if recente else None, t_quadro)
 	if medida is not None and abs(medida[0]) > (E_MAX_PERDIDO if (E_MAX_PERDIDO and not recente) else E_MAX_CONES):   # corredor longe demais (E_MAX_PERDIDO: perdido ha D_SEM_FITA, sem previsao para comparar)
 		medida = None
@@ -1245,9 +1406,15 @@ def _anda_fita(e, psi, c, ds, delta):
 
 def _esterco_efetivo(car):
 	# esterco [rad, + = esquerda] que move a previsao entre quadros: o comandado, ou (PROPAGA_COM_GIRO) o que o giroscopio diz que o carro faz: w = v*tan(delta)/L
-	w = getattr(car, 'w_imu', np.nan)
+	w = _w_giro(car)
 	if PROPAGA_COM_GIRO and car.v > V_GIRO_MIN and np.isfinite(w) and 'pose' in _estado:
 		return float(np.clip(np.arctan(L_CARRO * (w - _estado['pose']['bias']) / car.v), -1.5 * BATENTE, 1.5 * BATENTE))
+	if PERDA_CURVA:   # sem giroscopio: o carro faz G_ESTERCO do comandado, SEM_GIRO_TAU s depois (o mesmo modelo do SEM_GIRO_G do mapa)
+		h = _estado.setdefault('hist_st', deque(maxlen=100))
+		if not h or h[-1][0] != car.t:
+			h.append((car.t, car.st))
+		ts, sts = zip(*h)
+		return float(np.arctan(G_ESTERCO * np.tan(SINAL_DIRECAO * np.interp(car.t - SEM_GIRO_TAU, ts, sts))))
 	return SINAL_DIRECAO * car.st
 
 def fita_prevista(car):
@@ -1259,8 +1426,16 @@ def fita_prevista(car):
 		_estado['n_usada'] = n_linha
 		_estado['t_fita'], _estado['sem_fita'], _estado['fita'] = t_quadro, 0.0, (e, psi, c)
 	e, psi, c = _estado['fita']
-	ds = max(car.v, 0.0) * (car.t - _estado['t_fita'])
-	e, psi = _anda_fita(e, psi, c, ds, _esterco_efetivo(car))
+	dt = max(car.t - _estado['t_fita'], 0.0)
+	ds = max(car.v, 0.0) * dt
+	delta = _esterco_efetivo(car)
+	c_anda = c
+	if PERDA_CURVA:   # o corredor curva como o carro curvava enquanto a medida era fresca. So a previsao usa: o c guardado (a priori do ajuste, K_PRIOR_MAX) fica o medido
+		if _estado['sem_fita'] < PERDA_S_FRESCA:
+			k = _estado.get('k_mem', 0.0)
+			_estado['k_mem'] = k + dt / (PERDA_TAU_K + dt) * (np.tan(delta) / L_CARRO - k)
+		c_anda = 0.5 * _estado.get('k_mem', 0.0)
+	e, psi = _anda_fita(e, psi, c_anda, ds, delta)
 	_estado['t_fita'], _estado['fita'], _estado['sem_fita'] = car.t, (e, psi, c), _estado['sem_fita'] + ds
 	return e, psi
 
@@ -1346,7 +1521,7 @@ def _direcao_nova(car):
 			recentes.popleft()
 		odometro = _estado.get('pose')
 		if odometro and odometro['hist']:
-			w = getattr(car, 'w_imu', np.nan) - odometro['bias']
+			w = _w_giro(car) - odometro['bias']
 			w = w if np.isfinite(w) else getattr(car, 'w', 0.0)   # sem giroscopio: o modelo do esterco
 			pose = caminho.pose_prevista(odometro['hist'][-1][1:], max(car.v, 0.0), w if np.isfinite(w) else 0.0, ANTECIPA_DIRECAO, L_CARRO)
 			lei = condutor.ciclo(res, pose, car.v, car.t, _estado.get('saltos', 0))
@@ -1585,9 +1760,11 @@ def vision_func(car, stop_event):
 # CODIGO [LOGS] logs e telemetria
 ########################################
 def _salva_sonar(car, linhas):
-	# t [s], d [m], valid (0 = sem eco por 0,3 s), alvo [m] (sempre nan), adas (0 livre, 1 limitando a referencia, 2 emergencia)
-	np.savetxt(os.path.join(car.logfile, 'sonar.csv'), np.array(linhas, float).reshape(-1, 5), delimiter=',',
-	           header='t,d,valid,alvo,adas', comments='', fmt='%.4f')
+	# t [s], d [m], valid (0 = a ultima tentativa falhou), alvo [m] (sempre nan), adas (0 livre, 1 limitando a referencia, 2 emergencia),
+	# status (0 DETECTED, 1 OUT_OF_RANGE, 2 NO_ECHO, 3 INCOMPLETE_ECHO, 4 ECHO_STUCK_HIGH, 5 BELOW_MIN_RANGE, 6 STALE, 7 INIT/outro; nan sem LARGADA_SONAR),
+	# largada (0 ESPERA, 1 ARMADO, 2 LARGOU)
+	np.savetxt(os.path.join(car.logfile, 'sonar.csv'), np.array(linhas, float).reshape(-1, 7), delimiter=',',
+	           header='t,d,valid,alvo,adas,status,largada', comments='', fmt='%.4f')
 
 def _salva_lateral(car, linhas):
 	# t [s], t_quadro [s] (t - t_quadro = idade da medida), e_med e psi_e_med (a medida desse quadro),
@@ -1614,7 +1791,7 @@ def _salva_quadros(car):
 	print(f"{len(quadros)} quadros salvos em {pasta}", flush=True)
 
 def _registra_ciclo(car, dist, valid, sonar_log, lateral_log):
-	sonar_log.append((car.t, dist, int(valid), np.nan, _estado.get('adas_cod', 0)))
+	sonar_log.append((car.t, dist, int(valid), np.nan, _estado.get('adas_cod', 0), *_estado.get('largada_cod', (np.nan, np.nan))))
 	t_quadro, e_med, psi_med, _ = _estado['linha']
 	e, psi, _ = _estado['fita']
 	lateral_log.append((car.t, t_quadro, e_med, psi_med, e, psi, car.st, _estado['sem_fita'], 0,
@@ -1668,8 +1845,19 @@ def _cria_carro():
 	car.atuador.watchdog_s = WATCHDOG_S   # (so com o servos.py patcheado) None = desligado
 	return car
 
+def _status_sonar(car):
+	# (status, idade da ultima tentativa [s]) do driver. Sem car.us (simuladores): o status sai do valid e a idade e 0
+	us = getattr(car, 'us', None)
+	if us is None:
+		return ('DETECTED' if _estado.get('sonar', (4.0, False))[1] else 'NO_ECHO'), 0.0
+	return us.get_status(), time.monotonic() - getattr(us, 't_tentativa', time.monotonic())
+
+def _t_corrida(car):
+	# com LARGADA_SONAR o TEMPO_CORRIDA conta da largada: a espera pelo obstaculo (decidida pela organizacao) nao gasta a corrida
+	return car.t - _estado.get('t_largada', car.t) if LARGADA_SONAR else car.t
+
 def _laco_de_controle(car, sonar_log, lateral_log):
-	while car.t < TEMPO_CORRIDA:
+	while _t_corrida(car) < TEMPO_CORRIDA:
 		if not car.step():
 			break
 		_atualiza_pose(car)
@@ -1677,6 +1865,7 @@ def _laco_de_controle(car, sonar_log, lateral_log):
 		car.set_steer(direcao(car))
 		dist, valid = car.get_distance()
 		_estado['sonar'] = (dist, valid)
+		_estado['sonar_status'] = _status_sonar(car)
 		control_func(car)
 		_registra_ciclo(car, dist, valid, sonar_log, lateral_log)
 		_envia_telemetria(car)

@@ -58,6 +58,7 @@ class Ultrasonic:
 		self.valid = False
 		self.status = "INIT"
 		self.last_measurement = time.monotonic()
+		self.t_tentativa = time.monotonic()   # ultima tentativa, valida ou nao (a largada do main.py mede a idade do status por aqui)
 
 		# Detectar a versao da Raspberry
 		self.rpi_version = self.detect_rpi_version()
@@ -140,6 +141,7 @@ class Ultrasonic:
 				self.dist = self.max_range if d is None else d
 				self.valid = (status == "DETECTED" or status == "OUT_OF_RANGE")
 				self.status = status
+				self.t_tentativa = time.monotonic()
 				if self.valid:
 					self.last_measurement = time.monotonic()
 			self.stop.wait(SAMPLE_TIME)

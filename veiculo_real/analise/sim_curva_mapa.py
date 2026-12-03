@@ -88,6 +88,7 @@ def carrega_main(cfg):
     m.GUIA, m.ADAS_ON, m.GRAVA_QUADROS, m.BUSCA_ARCO, m.BUSCA_RE = 'cones', False, False, False, False
     m.HORIZONTE_AUTO, m.FILTRO_EKF, m.CLASSIFICADOR_COR = False, False, False   # camera sintetica de geometria exata: o horizonte nao precisa ser aprendido
     m.MAPA_CONES, m.SUPERVISOR = bool(cfg['mapa']), 'fuzzy' if cfg['fuzzy'] else 'nitido'
+    m.LARGADA_SONAR = False   # o mundo sintetico nao tem obstaculo: a trava nunca soltaria (o cenario da largada liga com const_LARGADA_SONAR=True)
     for k, v in cfg.items():   # const_NOME = valor troca uma constante do main.py; sem isso valem as do DISCO (as do carro), nao as dos testes
         if k.startswith('const_'):
             setattr(m, k[6:], v)
