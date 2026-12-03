@@ -29,12 +29,13 @@
 #   [CONES]      Lab, formato do cone, corredor              cones -> corredor (e, psi_e, c); arco de circulo (_circulo, _no_eixo)
 #   [MAPA]       atraso da camera, casamento, esquecimento   pose (giroscopio + odometro), mapa local de cones
 #   [ARUCO]      LADO_ARUCO, votacao                         (usados em [QUADRO]: _processa_aruco; fva_car/aruco.py)
+#   [PROVA1]     RAMO_PADRAO, DX_INVERSAO, D_PARE_ARUCO      ramo do Y pela ordem das cores, decisao pelo ArUco, parada no ID 0 (fva_car/prova1.py)
 #   [QUADRO]     --                                          processa_quadro: um quadro da camera -> medida do corredor (+ ArUco)
 #   [DIRECAO]    Stanley, L_CARRO, BATENTE                   Stanley, previsao do corredor entre quadros
 #   [CAMINHO]    -- (numeros em fva_car/caminho.py)          CAMINHO = 'novo': fileiras de cones no lugar de visao, Stanley e velocidade
 #   [VIDEO]     taxas e cores do video                      quadro da GUI, gravacao do mp4 e dos quadros
 #   [THREAD]     --                                          thread de visao
-#   [LOGS]       TELEMETRIA_HZ                               car.csv, sonar.csv, lateral.csv, aruco.csv, telemetria
+#   [LOGS]       TELEMETRIA_HZ                               car.csv, sonar.csv, lateral.csv, aruco.csv, prova1.csv, telemetria
 #   [CORRIDA]    --                                          laco de controle e __main__
 #   [ESTADO]     _estado, _vdes_filt                         memoria compartilhada entre ciclos e threads
 
@@ -51,7 +52,7 @@ import os
 # (os testes em analise/ trocam estes nomes por texto: um por linha, no formato NOME = valor  # comentario)
 ########################################
 # --- O QUE O CARRO SEGUE
-CAMINHO        = 'atual' # 'atual' = metodo de hoje | 'novo' = fileiras de cones (fva_car/caminho.py; SPEC_CAMINHO.md)
+CAMINHO        = 'novo' # 'atual' = metodo de hoje | 'novo' = fileiras de cones (fva_car/caminho.py; SPEC_CAMINHO.md)
 PLANEJADOR_NOVO = 'fileiras'   # (so com CAMINHO = 'novo') 'fileiras' = o planejador de cadeias | 'arcos' = arcos candidatos sobre o mapa, sem fileiras nem lado de cor (caminho.tentaculos). Replay de 30/10: caminho >= 1,5 m em 46-91% dos quadros contra 37-72%, MAS em malha fechada no simulador (n=12) foi pior: hoje_dir 8/12 contra 11/12 e |e| maior. Experimental
 EXIGE_GIRO_NOVO = False     # True = o metodo novo fica parado sem giroscopio (como era). False = sem giroscopio o rumo vem do modelo (car.w), como no 'atual'
 
@@ -62,6 +63,8 @@ LARGADA_SONAR  = True   # [PROVAS 1 e 2] True = o carro so anda depois de o ultr
                         # Confira no console "LARGADA: ARMADO" antes de cada tentativa: sem isso o sonar nao esta vendo o obstaculo. False = anda ao ligar (como antes de 03/12)
 ARUCO          = True   # [PROVAS 1 e 2] le ArUco (DICT_5X5_100, IDs 0-4) e publica id confirmado, distancia e rumo em _estado['aruco'] e no aruco.csv.
                         # NAO muda direcao nem velocidade (numeros em [ARUCO], fva_car/aruco.py, SPEC_ARUCO.md)
+PROVA          = 1      # [PROVAS] 0 = so o corredor (como antes de 03/12) | 1 = prova 1: ramo do Y pelo ID 1/2 e parada no ID 0 (numeros em [PROVA1], fva_car/prova1.py, SPEC_PROVA1.md).
+                        # Exige ARUCO. Vale nos dois CAMINHOs (03/12: no 'novo' o filtro de ramo tambem limpa o mapa do Planejador)
 
 # --- MAPA LOCAL DE CONES (numeros no bloco [MAPA])
 MAPA_CONES     = True  # True = os cones ja vistos ficam guardados no referencial do odometro (rumo pelo giroscopio) e o corredor e ajustado com eles: nao some quando so 1 cone esta a vista. Tambem corrige o atraso da camera (MAPA_ATRASO_CAMERA)
@@ -199,14 +202,29 @@ IDADE_MAX_SONAR = 0.2    # s -- tentativa do sonar mais velha que isto = desconh
 ########################################
 # PARAMETROS [ARUCO] leitura do ArUco (chave ARUCO). Verificacao: analise/verifica_aruco.py
 ########################################
-LADO_ARUCO     = 0.05   # m -- lado do quadrado PRETO impresso. ESTIMADO nos videos de 30/10 (camada 2): enrolado nos cones 4,4-5,0 cm (5 corridas, 261 quadros;
-                        # tende a sair 3-6% baixo), nas caixas 8,8-9,4 cm (6 corridas). MECA o marcador na pista (regua) e troque: x% de erro aqui = x% na distancia
+LADO_ARUCO     = 0.13   # m -- lado do quadrado PRETO impresso (o simbolo). Professor, 03/12: caixa 15 x 15 cm, simbolo 13 x 13 cm (a margem branca nao conta).
+                        # Confira com regua na pista: x% de erro aqui = x% na distancia. (Os videos de 30/10 tinham marcadores de 4,8 e ~9 cm: nao valem para a prova)
 IDS_ARUCO      = (0, 1, 2, 3, 4)   # 0 PARE; prova 1: 1 esquerda, 2 direita; prova 2: 1-4 = saida
 ARUCO_A_CADA   = 1      # roda a deteccao a cada N quadros da visao (2 se o Pi nao der conta: proc_ms no lateral.csv)
 N_CONFIRMA_ARUCO = 1    # quadros com o ID dentro da janela para confirmar. 1 = o menor N sem confirmacao errada (0 IDs falsos em 0-4 nos videos de 30/10 e em 60295 quadros
                         # simulados) e o unico com P(confirmar) >= 99% a 0,5-0,9 m de lado com LADO 5 cm: N 1/2/3/4 = 100/100/96/90% (sim) e 0/27/35/44% das aparicoes
                         # reais nunca confirmam. Um ID espurio que confirme e desempatado pela contagem de quadros (prova1.decide)
 T_JANELA_ARUCO = 1.0    # s (com N 1 nao pesa)
+
+########################################
+# PARAMETROS [PROVA1] bifurcacao e parada (chave PROVA = 1). Verificacao: analise/verifica_prova1.py
+########################################
+RAMO_PADRAO    = 1      # ramo sem NENHUMA leitura do ID 1/2: 1 esquerda, 2 direita
+DX_INVERSAO    = 0.6    # m -- vermelho a esquerda de verde a menos disto na frente = divisor do Y. Camada 1: 0,4 perde a ponta com ruido de 5 cm; 0,6 e 0,9 empatam
+N_GATILHO      = 2      # quadros SEGUIDOS com o divisor para decidir o ramo. 1 = como era: 3 disparos falsos em 18 corridas sem Y no CAMINHO 'novo', todos de 1 quadro
+FOLGA_PARE     = 0.05   # m/s -- parando, acima de v_lim + isto o acelerador e solto (freio por atrito); abaixo, o PD de sempre segue v_lim
+FOLGA_CHEGOU   = 0.08   # m -- parando, imovel (v < V_IMOVEL por T_CHEGOU) a menos de D_PARE_ARUCO + isto do ID 0 = chegou: PARADO de vez (o carro
+T_CHEGOU       = 0.5    # s    nao anda mais). 03/12: imovel em PARANDO ele voltou a andar sozinho quando o caminho do planejador reapareceu
+V_IMOVEL       = 0.02   # m/s  (120839: 34,5 s, chegou a 0,66 m/s). Imovel mais longe que isto e travamento: segue tentando
+D_PARE_ARUCO   = 1.40   # m -- MIRA: eixo dianteiro -> face do ID 0 (na regua do ArUco). Area de 03/12 vista nos videos: uma fita transversal a 1,04-1,12 m
+                        # do ID 0 (5 medidas, 2 corridas) = borda da frente (dono); area de ~0,8 m para tras (dono) -> centro a 1,45 m. Carro 0,45 m, eixo
+                        # 0,08 m atras do para-choque: centrado com o eixo a 1,30 m, folga +-0,175. O freio por atrito passa do ponto 0,09-0,17 m em media
+                        # (scratchpad testa_freio_area.py, PARANDO a 2,6-3,0 m): mira 0,10 alem. Se a area for do lado do ArUco da fita: 0,55
 
 ########################################
 # PARAMETROS [FUZZY] supervisor fuzzy (a chave SUPERVISOR esta em CHAVES)
@@ -593,6 +611,8 @@ def _alvo_velocidade(car):
 
 def _rampa_referencia(car, v_alvo):
 	# a referencia anda ate o alvo com no maximo TAXA_RAMPA_V: o feedforward deriva duas vezes, degrau vira pico
+	# PROVA 1: o limite da parada no ID 0 corta o alvo de TODOS os caminhos aqui (a rampa desce a 0,9 m/s^2, mais que o freio real de 0,5: nao segura a lei de A_PLAN 0,3)
+	v_alvo = min(v_alvo, _estado.get('v_lim_pare', np.inf))
 	passo = TAXA_RAMPA_V * (car.t - _estado.get('t_vdes', car.t))
 	vdes = _estado.get('vdes', 0.0)
 	vdes += float(np.clip(v_alvo - vdes, -passo, passo))
@@ -689,6 +709,8 @@ def control_func(car):
 		_estado['vdes'], _estado['t_vdes'] = 0.0, car.t   # a rampa recomeca do zero quando a trava soltar
 		car.vref = 0.0
 		car.set_u(-1.0)
+		return
+	if PROVA == 1 and _prova1_controle(car):
 		return
 	if _novo():
 		_controle_novo(car)
@@ -1166,22 +1188,32 @@ def _curva_a_frente(x, y, verde):
 	# VEL_POR_CURVATURA com cones: curvatura [1/m] do corredor para o limite de velocidade, de um ajuste SEPARADO com a priori fraca (PESO_K_FRENTE).
 	# A do Stanley e puxada para 0 (CURVA_PRIOR_ZERO) e numa curva de raio 1,5 m le ~0,1 da verdade: o freio nunca disparava (analise/sim_curva_mapa.py, 26/11).
 	# Na reta esta pode ver arco falso: o erro e frear a toa (mais devagar), nao bater
-	if not (VEL_POR_CURVATURA or FF_CURVATURA or ANTECIPA_DIRECAO) or len(x) < CONE_MIN_CURVA or np.ptp(x) < TRECHO_CONES:
-		return   # poucos cones (dentro da curva): a curvatura nao e medida, fica a ultima
-	ajuste = _ajusta_corredor(x, y, verde, 0.0, None, PESO_K_FRENTE)   # todos os cones, sem JANELA_CRESCENTE: esta e a curvatura da curva que VEM
-	if ajuste is not None:
-		_estado['k_frente'] = float(np.clip(2.0 * ajuste[3], -2.0 * C_MAX, 2.0 * C_MAX))   # com sinal: + = curva a esquerda
+	x, y, verde = _prova1_filtro(x, y, verde)   # (sem PROVA 1 ou antes da decisao: os mesmos cones)
+	if not (VEL_POR_CURVATURA or FF_CURVATURA or ANTECIPA_DIRECAO):
+		return
+	k = _k_da_frente(x, y, verde)
+	if k is not None:   # poucos cones (dentro da curva): a curvatura nao e medida, fica a ultima
+		_estado['k_frente'] = k
+
+def _k_da_frente(x, y, verde):
+	# curvatura [1/m, com sinal: + = esquerda] da curva que VEM: todos os cones, sem JANELA_CRESCENTE, a priori fraca (PESO_K_FRENTE). None com poucos cones. Sem efeito colateral
+	if len(x) < CONE_MIN_CURVA or np.ptp(x) < TRECHO_CONES:
+		return None
+	ajuste = _ajusta_corredor(x, y, verde, 0.0, None, PESO_K_FRENTE)
+	return None if ajuste is None else float(np.clip(2.0 * ajuste[3], -2.0 * C_MAX, 2.0 * C_MAX))
 
 def mede_cones(img, prevista):
 	# (e, psi_e, c) do CENTRO do corredor no eixo dianteiro, ou None
 	cones = detecta_cones(img)
 	_estado['desenho_cones'] = (cones, None)
 	x, y, verde = _cones_no_chao(cones)
+	_prova1_gatilho(x, y, verde, prevista)
 	_curva_a_frente(x, y, verde)
 	return _corredor_dos_cones(x, y, verde, prevista, cones)
 
 def _corredor_dos_cones(x, y, verde, prevista, cones):
 	# o corredor dos cones (x, y no eixo dianteiro; verde = cor) e as mesmas checagens, para o quadro sozinho ou para o mapa. cones = so o desenho
+	x, y, verde = _prova1_filtro(x, y, verde)   # (sem PROVA 1 ou antes da decisao: os mesmos cones)
 	previsto = _circulo(*prevista) if prevista is not None else None   # (s, p, k) do centro, pela previsao do odometro
 	k_prior = 0.0 if (CURVA_PRIOR_ZERO or previsto is None) else previsto[2]
 	if PORTAO_CONES_PREVISTA and previsto is not None:   # so cones que podem ser das fileiras do corredor previsto entram no ajuste
@@ -1321,6 +1353,7 @@ def mede_cones_mapa(img, prevista, t_quadro):
 	cones = detecta_cones(img)
 	_estado['desenho_cones'] = (cones, None)
 	x, y, verde = _cones_no_chao(cones)
+	_prova1_gatilho(x, y, verde, prevista)   # so o QUADRO: no mapa a perna de volta de uma curva de 180 graus parece divisor (camada 1)
 	pose = _pose_em(t_quadro - MAPA_ATRASO_CAMERA)
 	if pose is None:   # primeiros ciclos, sem historico de pose: so este quadro
 		return _corredor_dos_cones(x, y, verde, prevista, cones)
@@ -1403,6 +1436,8 @@ def _processa_aruco(img, t_quadro):
 		voto = _estado['aruco_voto']
 		medidas = [(i, AR.mede(c, cam, LADO_ARUCO, X_CAMERA), c.mean(0)) for i, c in AR.detecta(det, img, IDS_ARUCO)]
 		novos = voto.atualiza(t_quadro, [(i, med) for i, med, _ in medidas])
+		if PROVA == 1:
+			_prova1_id0(AR, t_quadro, medidas)
 		log = _estado.setdefault('aruco_log', [])
 		for i, (d, rumo, lado), (cx, cy) in medidas:
 			log.append((t_quadro, i, lado, d, rumo, cx, cy, int(voto.confirmado(i))))
@@ -1435,6 +1470,111 @@ def _processa_guia(img, t_quadro):
 		_estado['n_linha'] = _estado.get('n_linha', 0) + 1
 		_estado['n_rel'] = _pontos_relativos()
 	return medida
+
+########################################
+# CODIGO [PROVA1] bifurcacao e parada no ID 0 (chave PROVA = 1; logica em fva_car/prova1.py; SPEC_PROVA1.md)
+#   visao: _prova1_gatilho (so cones do QUADRO) decide e trava o ramo no 1o quadro com o divisor; _prova1_filtro tira os cones do outro ramo (quadro e mapa);
+#          _prova1_id0 vota o ID 0 do nosso corredor. controle: _prova1_controle (fase da parada, limite de velocidade, parado de vez)
+########################################
+def _prova1_gatilho(x, y, verde, prevista):
+	# o divisor = par invertido DENTRO do corredor previsto (prova1.gatilho); sem previsao (perdido) nao decide
+	if PROVA != 1:
+		return
+	from fva_car import prova1 as P1
+	p = _estado.setdefault('prova1', dict(ramo=None, origem='', t=None, fase=P1.DESARMADA))
+	if p['ramo'] is not None:
+		return
+	visto = False
+	if prevista is not None and len(x) >= 2:
+		c = _estado.get('k_frente_p1' if _novo() else 'k_frente', 0.0) / 2.0   # a curvatura MEDIDA a frente: a da previsao ('atual', CURVA_PRIOR_ZERO) e a do caminho no carro ('novo') sao ~0 na entrada da curva
+		visto = P1.gatilho(x, y, verde, DX_INVERSAO, _distancia(_circulo(prevista[0], prevista[1], c), x, y), _estado.get('largura', LARGURA_CORREDOR) / 2.0)
+	p['seguidos'] = p.get('seguidos', 0) + 1 if visto else 0
+	if p['seguidos'] < N_GATILHO:   # todo falso das pistas sem Y durou 1 quadro (bancada 03/12: 3 no 'novo', 0 no 'atual'); o Y fica dezenas de quadros a vista
+		return
+	voto = _estado.get('aruco_voto')
+	conf = {i for i in (1, 2) if voto is not None and voto.confirmado(i)}
+	quadros = {i: voto.total.get(i, 0) for i in (1, 2)} if voto is not None else {}
+	ramo, origem = P1.decide(conf, quadros, RAMO_PADRAO)
+	p.update(origem=origem, t=_estado.get('t_img'))
+	p['ramo'] = ramo   # por ultimo: a thread de controle arma a parada quando ve o ramo
+	print(f"PROVA1: ramo {'ESQUERDO' if ramo == 1 else 'DIREITO'} ({origem}; quadros id1 {quadros.get(1, 0)}, id2 {quadros.get(2, 0)})", flush=True)
+
+def _prova1_filtro(x, y, verde):
+	p = _estado.get('prova1') if PROVA == 1 else None
+	if not p or p['ramo'] is None:
+		return x, y, verde
+	from fva_car import prova1 as P1
+	usa = P1.filtra_ramo(x, y, verde, p['ramo'], DX_INVERSAO)
+	return x[usa], y[usa], verde[usa]
+
+def _prova1_filtra_mapa(planejador, pose, caminho):
+	# CAMINHO 'novo': o Planejador guarda os cones num mapa; os do outro ramo vistos ANTES da decisao continuariam la. Tira pela mesma regra, no referencial do carro
+	p = _estado.get('prova1') if PROVA == 1 else None
+	if not p or p['ramo'] is None or not len(planejador.mapa):
+		return
+	from fva_car import prova1 as P1
+	c = caminho.para_carro(pose, planejador.mapa[:, :2])
+	planejador.mapa = planejador.mapa[P1.filtra_ramo(c[:, 0], c[:, 1], planejador.mapa[:, caminho.VERDE] > 0.5, p['ramo'], DX_INVERSAO)]
+
+def _prova1_id0(AR, t_quadro, medidas):
+	# so depois da decisao: o ID 0 mais perto do centro do NOSSO corredor (o _estado['linha'] deste quadro), a menos de meia largura dele
+	p = _estado.get('prova1')
+	if not p or p['ramo'] is None:
+		return
+	voto = _estado.setdefault('pare_voto', AR.Votacao(N_CONFIRMA_ARUCO, T_JANELA_ARUCO, (0,)))
+	centro = _circulo(*_estado['linha'][1:])
+	meia = _estado.get('largura', LARGURA_CORREDOR) / 2.0
+	aceitos = []
+	for i, (d, rumo, lado), _ in medidas:
+		if i == 0:
+			desvio = float(_distancia(centro, np.array([d * np.cos(rumo)]), np.array([d * np.sin(rumo)]))[0])
+			if desvio < meia:
+				aceitos.append((desvio, d, rumo, lado))
+	if aceitos:
+		_, d, rumo, lado = min(aceitos)
+		voto.atualiza(t_quadro, [(0, (d, rumo, lado))])
+		t_med = t_quadro - MAPA_ATRASO_CAMERA if MAPA_CONES else t_quadro   # o instante da captura (como a medida do corredor)
+		_estado['pare_medida'] = (t_med, d, voto.confirmado(0))   # uma atribuicao: a thread de controle le inteira
+
+def _prova1_controle(car):
+	# thread de controle: odometro, fase da parada e limite de velocidade. True = parado de vez (o control_func nao segue)
+	from fva_car import prova1 as P1
+	p = _estado.get('prova1')
+	h = _estado.setdefault('odo', deque(maxlen=400))   # (t, s): s = distancia andada (car.v integrado)
+	s = h[-1][1] + max(car.v, 0.0) * max(car.t - h[-1][0], 0.0) if h else 0.0
+	h.append((car.t, s))
+	fase = p['fase'] if p else P1.DESARMADA
+	med = _estado.get('pare_medida')
+	d = None
+	if med is not None:
+		ts, ss = zip(*h)
+		d = med[1] - (s - float(np.interp(med[0], ts, ss)))   # o carro andou desde o quadro
+	if abs(car.v) >= V_IMOVEL or fase != P1.PARANDO:
+		_estado['t_movendo'] = car.t
+	chegou = d is not None and d <= D_PARE_ARUCO + FOLGA_CHEGOU and car.t - _estado.get('t_movendo', car.t) >= T_CHEGOU
+	nova = P1.passo_pare(fase, p is not None and p['ramo'] is not None, bool(med and med[2]), d, D_PARE_ARUCO, chegou)
+	if p is not None and nova != fase:
+		p['fase'] = nova
+		print(f"PROVA1: {P1.NOMES[nova]} em t = {car.t:.2f} s" + (f", d ArUco {d:.2f} m" if d is not None else ''), flush=True)
+	v_lim = P1.v_limite(d, D_PARE_ARUCO, A_PLAN) if nova == P1.PARANDO and d is not None else np.inf
+	_estado['v_lim_pare'] = v_lim
+	_estado.setdefault('prova1_log', []).append((car.t, p['ramo'] if p and p['ramo'] else 0, ('', 'confirmado', 'visto', 'padrao').index(p['origem']) if p else 0,
+	                                             nova, d if d is not None else np.nan, v_lim if np.isfinite(v_lim) else np.nan))
+	if nova == P1.PARADO:
+		_zera_lei()
+		_estado['vdes'], _estado['t_vdes'] = 0.0, car.t
+		car.vref = 0.0
+		car.set_u(-1.0)
+		return True
+	if nova == P1.PARANDO and car.v > v_lim + FOLGA_PARE:
+		# acima da curva: solta o acelerador (u integra o PWM: com u ~ 0 ele fica onde esta e o carro nao desacelera; 03/12, 4 de 5 corridas
+		# chegaram ao ID 0 a 0,4-0,74 m/s). Solto, o atrito freia ~0,5 m/s^2 > A_PLAN 0,3: volta para baixo da curva e o PD retoma do zero
+		_zera_lei()
+		_estado['vdes'], _estado['t_vdes'] = min(_estado.get('vdes', 0.0), v_lim), car.t
+		car.vref = v_lim
+		car.set_u(-1.0)
+		return True
+	return False
 
 ########################################
 # CODIGO [DIRECAO] Stanley e previsao do corredor entre quadros
@@ -1541,6 +1681,12 @@ def _quadro_novo(img, t_quadro):
 		cones = detecta_cones(img)
 		_estado['desenho_cones'] = (cones, None)
 		x, y, verde = _cones_no_chao(cones)
+		if PROVA == 1:   # o gatilho no caminho anterior (linha = caminho na pose do quadro passado, com a curvatura dele); depois, so os cones do ramo
+			linha, k = _estado.get('linha'), _k_da_frente(x, y, verde)
+			if k is not None:   # a do 'atual' (k_frente) e do limite de velocidade: aqui fica separada, o caminho 'novo' nao muda
+				_estado['k_frente_p1'] = k
+			_prova1_gatilho(x, y, verde, linha[1:] if linha is not None and _estado.get('caminho') is not None else None)
+			x, y, verde = _prova1_filtro(x, y, verde)
 		salto = _estado.get('saltos', 0)   # lido ANTES da pose: um buraco daqui em diante invalida este resultado
 		t_captura = t_quadro - MAPA_ATRASO_CAMERA
 		pose = _pose_em(t_captura)
@@ -1552,6 +1698,7 @@ def _quadro_novo(img, t_quadro):
 		_estado.setdefault('cam_quadros', []).append(entrada)   # antes da conta: com erro no modulo o replay recebe as mesmas entradas
 		if destravar:
 			planejador.destrava()
+		_prova1_filtra_mapa(planejador, pose, caminho)
 		res = planejador.quadro(x, y, verde, pose, t_quadro, salto)
 		entrada.update(n=res.n, pts=res.pts)
 		_estado['caminho'] = res
@@ -1830,6 +1977,12 @@ def _salva_aruco(car):
 	np.savetxt(os.path.join(car.logfile, 'aruco.csv'), np.array(_estado.get('aruco_log', []), float).reshape(-1, 8), delimiter=',',
 	           header='t_quadro,id,lado_px,d,rumo,cx,cy,confirmado', comments='', fmt='%.4f')
 
+def _salva_prova1(car):
+	# uma linha por ciclo de controle: t [s], ramo (0 antes da decisao, 1 esq, 2 dir), origem (1 confirmado, 2 visto, 3 padrao),
+	# fase (0 DESARMADA, 1 ARMADA, 2 PARANDO, 3 PARADO), d_pare [m] (ID 0 do ramo, andado pelo odometro desde o quadro; nan sem medida), v_lim [m/s] (nan sem limite)
+	np.savetxt(os.path.join(car.logfile, 'prova1.csv'), np.array(_estado.get('prova1_log', []), float).reshape(-1, 6), delimiter=',',
+	           header='t,ramo,origem,fase,d_pare,v_lim', comments='', fmt='%.4f')
+
 def _salva_lateral(car, linhas):
 	# t [s], t_quadro [s] (t - t_quadro = idade da medida), e_med e psi_e_med (a medida desse quadro),
 	# e e psi_e (o corredor previsto agora, que o Stanley usa) [m, rad], st [rad], sem_fita [m], busca (sempre 0: a busca da fita saiu em 01/12),
@@ -1892,7 +2045,10 @@ def _imprime_configuracao():
 	      f"acelerador max {ACELERADOR_MAX} graus, ADAS {'ligado' if ADAS_ON else 'DESLIGADO'}, "
 	      f"grava quadros {'sim' if GRAVA_QUADROS else 'nao'}, mp4 {'sim' if GRAVA_VIDEO else 'nao'}, supervisor {SUPERVISOR}, "
 	      f"mapa de cones {'LIGADO (atraso da camera ' + str(MAPA_ATRASO_CAMERA) + ' s)' if MAPA_CONES else 'desligado'}, "
-	      f"ArUco {f'LIGADO (lado {LADO_ARUCO} m, N {N_CONFIRMA_ARUCO} em {T_JANELA_ARUCO} s, a cada {ARUCO_A_CADA} quadro)' if ARUCO else 'desligado'}", flush=True)
+	      f"ArUco {f'LIGADO (lado {LADO_ARUCO} m, N {N_CONFIRMA_ARUCO} em {T_JANELA_ARUCO} s, a cada {ARUCO_A_CADA} quadro)' if ARUCO else 'desligado'}, "
+	      f"PROVA {PROVA}{f' (ramo padrao {RAMO_PADRAO}, para a {D_PARE_ARUCO} m do ID 0)' if PROVA == 1 else ''}", flush=True)
+	if PROVA == 1 and not ARUCO:
+		raise ValueError("PROVA = 1 exige ARUCO = True")
 	if _novo():
 		print("CAMINHO NOVO (fva_car/caminho.py): sem o mapa acima nem o supervisor; a velocidade e limitada pelo caminho a vista", flush=True)
 
@@ -1944,6 +2100,8 @@ def _salva_logs(car, sonar_log, lateral_log):
 	_salva_sonar(car, sonar_log)
 	if ARUCO:
 		_salva_aruco(car)
+	if PROVA == 1:
+		_salva_prova1(car)
 	if lateral_log:
 		_salva_lateral(car, lateral_log)
 	if _novo():

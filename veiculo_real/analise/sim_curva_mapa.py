@@ -90,6 +90,7 @@ def carrega_main(cfg):
     m.MAPA_CONES, m.SUPERVISOR = bool(cfg['mapa']), 'fuzzy' if cfg['fuzzy'] else 'nitido'
     m.LARGADA_SONAR = False   # o mundo sintetico nao tem obstaculo: a trava nunca soltaria (o cenario da largada liga com const_LARGADA_SONAR=True)
     m.ARUCO = False           # o mundo sintetico nao desenha ArUco (o cenario do ArUco liga com const_ARUCO=True; analise/verifica_aruco.py)
+    m.PROVA = 0               # sem Y nem ID 0 no mundo sintetico (o cenario da prova 1 liga com const_PROVA=1; analise/verifica_prova1.py)
     for k, v in cfg.items():   # const_NOME = valor troca uma constante do main.py; sem isso valem as do DISCO (as do carro), nao as dos testes
         if k.startswith('const_'):
             setattr(m, k[6:], v)

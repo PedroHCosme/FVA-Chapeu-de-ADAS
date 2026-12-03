@@ -132,6 +132,7 @@ def carrega_main():
 	import analisa
 	m = analisa.carrega_main()
 	m.LARGADA_SONAR = m.ARUCO = False
+	m.PROVA = 0
 	return m
 
 
